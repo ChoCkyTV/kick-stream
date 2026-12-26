@@ -20,7 +20,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Ver a versão
         run: |
@@ -47,15 +47,18 @@ jobs:
         run: .\build.ps1 -Test
 
       - name: Compilar
+        run: .\build.ps1
+
+      # A voz precisa destas DLLs da Microsoft, que nem todo PC tem.
+      - name: Juntar as DLLs da voz
         run: |
-          .\build.ps1
-          if ($LASTEXITCODE) { exit 1 }
-          # A voz precisa destas DLLs da Microsoft, que nem todo PC tem.
-          $redist = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\14.*\x64' |
-            Sort-Object FullName | Select-Object -Last 1
-          foreach ($dll in 'Microsoft.VC143.CRT\msvcp140.dll', 'Microsoft.VC143.CRT\vcruntime140.dll',
-              'Microsoft.VC143.CRT\vcruntime140_1.dll', 'Microsoft.VC143.OpenMP\vcomp140.dll') {
-            Copy-Item (Join-Path $redist.FullName $dll) dist\voz\ -ErrorAction Stop
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $redist = Get-ChildItem "$vs\VC\Redist\MSVC\14.*\x64" | Sort-Object FullName | Select-Object -Last 1
+          "Redist: $($redist.FullName)"
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll') {
+            $from = Get-ChildItem "$($redist.FullName)\*\$dll" | Select-Object -First 1
+            if (-not $from) { "::error::Nao achei $dll em $($redist.FullName)"; exit 1 }
+            Copy-Item $from.FullName dist\voz\
           }
 
       - name: Montar o instalador
