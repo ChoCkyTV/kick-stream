@@ -1,0 +1,37 @@
+﻿KICK STREAM - assista às lives da Kick sem navegador
+
+1. Extraia todos os arquivos para uma pasta.
+2. Abra o KickStream.exe. Se o Windows avisar que não reconhece o programa,
+   é porque ele não tem assinatura digital paga.
+3. Clique em "Entrar na Kick" e faça login na página da Kick. É só na primeira
+   vez. O app não vê a sua senha; a sessão fica criptografada neste PC, no
+   arquivo conta.bin. Não mande esse arquivo para ninguém.
+
+ATALHOS
+F ou duplo clique: tela cheia     C: chat          B: lateral
+T: modo teatro (live na janela toda, com o chat do lado)
+Espaço: pausar                    M: mudo          Setas cima/baixo ou rolagem: volume
+R: voltar para o ao vivo          Esc: sair da tela cheia ou da live
+
+VOLTAR A LIVE
+Clique ou arraste na barra verde embaixo do vídeo. As setas para os lados
+pulam 10 segundos. Só aparece quando o canal grava a live na Kick.
+
+ABAS
+Clique com o botão do meio (a bolinha) numa live para abrir em outra aba.
+As abas de trás continuam ao vivo, sem som. Ctrl+Tab troca, Ctrl+W ou X fecha.
+
+CHAT
+Escreva no campo embaixo do chat e aperte Enter. A carinha abre os emotes.
+Os últimos emotes enviados ficam em cima do campo: um clique já envia.
+O microfone digita o que você fala. Ele para sozinho quando você fica quieto,
+ou com outro clique. Confira o texto e aperte Enter para enviar. Tudo é feito
+neste PC, pela pasta voz: o som não é gravado nem enviado para ninguém.
+Passe o mouse numa mensagem para responder. Rolar para cima pausa o chat.
+Na engrenagem dá para mudar o tamanho da fonte.
+
+Precisa de Windows 10 ou 11 de 64 bits. Não é um app oficial da Kick.
+Fonte: Inter (rsms.me/inter), licença OFL.
+Voz: whisper.cpp (github.com/ggml-org/whisper.cpp), licença MIT.
+Vídeo: libmpv (mpv.io), software livre sob licença GPL/LGPL,
+compilada por github.com/shinchiro/mpv-winbuild-cmake.

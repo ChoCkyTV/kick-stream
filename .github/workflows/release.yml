@@ -1,0 +1,89 @@
+# Gera o KickStream-Setup.exe e publica em Releases.
+# Para lançar uma versão: mude `version` no Cargo.toml e clique em
+# Actions > Gerar o instalador > Run workflow.
+name: Gerar o instalador
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: powershell
+
+jobs:
+  instalador:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ver a versão
+        run: |
+          $v = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "A tag $env:GITHUB_REF_NAME nao bate com a versao $v do Cargo.toml"
+          }
+          "VERSAO=$v" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+
+      - name: Instalar o Rust
+        run: |
+          rustup toolchain install 1.101.0-x86_64-pc-windows-gnu --profile minimal
+          if ($LASTEXITCODE) { exit 1 }
+          rustup default 1.101.0-x86_64-pc-windows-gnu
+          if ($LASTEXITCODE) { exit 1 }
+          # Outro MinGW no PATH faria o Rust ligar o programa de um jeito não testado.
+          $path = $env:PATH -split ';' | Where-Object { $_ -notmatch 'mingw|msys|strawberry' }
+          "PATH=$($path -join ';')" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Baixar as peças
+        run: .\baixar-pecas.ps1
+
+      - name: Testes
+        run: .\build.ps1 -Test
+
+      - name: Compilar
+        run: |
+          .\build.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          # A voz precisa destas DLLs da Microsoft, que nem todo PC tem.
+          $redist = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC\14.*\x64' |
+            Sort-Object FullName | Select-Object -Last 1
+          foreach ($dll in 'Microsoft.VC143.CRT\msvcp140.dll', 'Microsoft.VC143.CRT\vcruntime140.dll',
+              'Microsoft.VC143.CRT\vcruntime140_1.dll', 'Microsoft.VC143.OpenMP\vcomp140.dll') {
+            Copy-Item (Join-Path $redist.FullName $dll) dist\voz\ -ErrorAction Stop
+          }
+
+      - name: Montar o instalador
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersao=$env:VERSAO" instalador.iss
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Testar o instalador
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kick Stream"
+          $p = Start-Process saida\KickStream-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($p.ExitCode) { throw "O instalador falhou: $($p.ExitCode)" }
+          foreach ($f in Get-ChildItem dist -Recurse -File) {
+            $to = $f.FullName.Replace((Resolve-Path dist).Path, $app)
+            if ((Get-FileHash $f.FullName).Hash -ne (Get-FileHash $to).Hash) { throw "Faltou ou mudou: $to" }
+          }
+          # Uma frase de verdade, para provar que a voz funciona fora do PC de quem fez.
+          $wav = "$env:RUNNER_TEMP\fala.wav"
+          & curl.exe -sSfL -o $wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/b5907/samples/jfk.wav
+          if ($LASTEXITCODE) { throw 'Nao consegui baixar a frase de teste' }
+          Set-Location "$app\voz"
+          $text = & .\whisper-cli.exe -m modelo.bin -f $wav -l en -nt -np
+          if ($LASTEXITCODE -or "$text" -notmatch 'country') { throw "A voz nao funcionou: $text" }
+          "Voz: $text"
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$env:VERSAO" saida\KickStream-Setup.exe --target $env:GITHUB_SHA --title "Kick Stream $env:VERSAO" --notes-file NOTAS.md
+          if ($LASTEXITCODE) { exit 1 }

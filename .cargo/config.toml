@@ -1,0 +1,3 @@
+# Compila com poucos núcleos para não travar o PC.
+[build]
+jobs = 5

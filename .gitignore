@@ -1,0 +1,8 @@
+/target
+/dist
+/tools
+/vendor
+/saida
+*.zip
+conta.bin
+config.json
