@@ -154,6 +154,11 @@ fn crypt(data: &[u8], protect: bool) -> Option<Vec<u8>> {
 }
 
 /// O cookie vem codificado para URL (`123%7Cabc`).
+pub fn encode_cookie(v: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
+    v.bytes().map(|b| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
 pub fn decode_cookie(v: &str) -> String {
     let b = v.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -191,5 +196,6 @@ mod tests {
     fn cookies() {
         assert_eq!(decode_cookie("12%7CabC"), "12|abC");
         assert_eq!(decode_cookie("a%"), "a%");
+        assert_eq!(encode_cookie("12|abC"), "12%7CabC");
     }
 }

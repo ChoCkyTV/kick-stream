@@ -168,7 +168,7 @@ impl App {
         }
         let (first, second) = if p.live.title.is_empty() { (sub.as_str(), "") } else { (p.live.title.as_str(), sub.as_str()) };
         let left = top.left() + 52.0;
-        let width = top.right() - left - 16.0;
+        let width = top.right() - left - 112.0;
         clipped(ui, pos2(left, top.top() + 5.0), first, 15.0, Color32::WHITE, width);
         clipped(ui, pos2(left, top.top() + 25.0), second, 12.0, Color32::from_gray(200), width);
         let back = Rect::from_center_size(pos2(top.left() + 28.0, top.center().y), vec2(34.0, 34.0));
@@ -177,6 +177,8 @@ impl App {
             self.leave(&ctx);
             return true;
         }
+        let slug = self.player.as_ref().map(|p| p.slug.clone()).unwrap_or_default();
+        self.follow_button(ui, top, &slug);
         false
     }
 

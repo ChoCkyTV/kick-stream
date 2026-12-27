@@ -1112,7 +1112,7 @@ impl App {
         let name = self.name(&p.slug);
         let head = format!("{name}  ·  {}  ·  {}", viewers(p.live.viewers), p.live.category);
         let left = rect.left() + 52.0;
-        let width = rect.right() - left - 16.0;
+        let width = rect.right() - left - 112.0;
         clipped(ui, pos2(left, top.top() + 9.0), &p.live.title, 15.0, Color32::WHITE, width);
         clipped(ui, pos2(left, top.top() + 30.0), &head, 12.0, Color32::from_gray(200), width);
 
@@ -1126,6 +1126,8 @@ impl App {
             self.leave(&ctx);
             return;
         }
+        let slug = self.player.as_ref().map(|p| p.slug.clone()).unwrap_or_default();
+        self.follow_button(ui, top, &slug);
 
         self.seek_bar(ui, bar, false);
         let mut quality = None;
@@ -1215,6 +1217,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive(ctx);
         self.poll_login(ctx);
+        self.poll_follow(ctx);
         self.remember_window(ctx);
         self.save_profile(ctx, false);
         for i in 0..self.tabs.len() {

@@ -4,11 +4,7 @@ O Windows pode avisar que não reconhece o programa, porque ele não tem assinat
 
 **Novidades**
 
-- **A Twitch voltou**, ao lado da Kick, com o que não ia bem consertado.
-- **Um login só:** entre na Twitch uma vez, na janela do programa, e a conta vale para os canais, o chat e o vídeo. Lives para públicos específicos abrem sem pedir a conta de novo.
-- **Troca de live mais rápida:** o player continua aberto ao mudar de canal da Twitch.
-- **Volta sozinha:** se a internet cair, a live da Twitch continua de onde está o ao vivo quando a conexão volta.
-- **A live no quadradinho:** quando a Twitch passa um anúncio e o mesmo streamer também está ao vivo na Kick, a live da Kick aparece pequena em cima do chat, sem som, até o anúncio acabar. Clique nela para continuar na Kick.
-- **Menos anúncios repetidos:** quando a live demorava para carregar, o programa abria o player de novo e podia repetir o anúncio. Os anúncios da própria Twitch continuam.
+- **Botão Seguir na tela da live**, na Kick e na Twitch. Ele abre a página do canal numa janela do programa: clique em Seguir nela, e o canal entra na sua lista sozinho.
+- O mesmo botão mostra **Seguindo** nos canais que você já segue, e serve para deixar de seguir.
 
 Já tem o Play Stream instalado? Clique em **Atualizar** ou instale por cima. O login da Kick e as configurações continuam.

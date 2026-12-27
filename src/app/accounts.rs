@@ -10,7 +10,7 @@ use eframe::egui::{
 use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct Accounts {
@@ -20,6 +20,8 @@ pub struct Accounts {
     twitch: Option<Arc<AtomicBool>>,
     /// Janela em que a pessoa entra na Twitch; fecha quando soltamos a entrada dela.
     window: Option<Child>,
+    /// Página de um canal aberta para seguir.
+    follow: Option<Follow>,
     /// Página e código dessa autorização.
     code: Option<(String, String)>,
     /// Nome e foto da conta da Kick.
@@ -27,7 +29,83 @@ pub struct Accounts {
     note: String,
 }
 
+struct Follow {
+    window: Child,
+    slug: String,
+    /// Já seguia quando a página abriu.
+    before: bool,
+    next: Instant,
+}
+
 impl App {
+    /// Seguir só vale na página de cada site: a Kick recusa o pedido de fora
+    /// dela, e a Twitch não tem um para programas.
+    pub(super) fn follow_page(&mut self, slug: &str) {
+        if !self.net.logged(slug) {
+            if !self.logging_in(slug) {
+                self.start_login(slug);
+            }
+            return;
+        }
+        self.close_follow();
+        let (site, name) = match twitch::login(slug) {
+            Some(login) => ("twitch", login),
+            None => ("kick", slug),
+        };
+        let exe = std::env::current_exe().unwrap_or_default().with_file_name("KickLogin.exe");
+        match std::process::Command::new(exe).args(["seguir", site, name]).stdin(Stdio::piped()).spawn() {
+            Ok(window) => {
+                let before = self.followed.iter().any(|s| s == slug);
+                let next = Instant::now() + Duration::from_secs(6);
+                self.accounts.follow = Some(Follow { window, slug: slug.to_owned(), before, next });
+            }
+            Err(_) => self.accounts.note = "Não achei o KickLogin.exe".into(),
+        }
+    }
+
+    fn close_follow(&mut self) {
+        if let Some(mut f) = self.accounts.follow.take() {
+            drop(f.window.stdin.take());
+            std::thread::spawn(move || f.window.wait());
+        }
+    }
+
+    /// Com a página aberta, relê a lista até o canal entrar nela ou sair.
+    pub(super) fn poll_follow(&mut self, ctx: &egui::Context) {
+        let Some(f) = &mut self.accounts.follow else { return };
+        if self.followed.contains(&f.slug) != f.before {
+            self.close_follow();
+            come_back(ctx);
+            return;
+        }
+        let closed = !matches!(f.window.try_wait(), Ok(None));
+        if closed || Instant::now() >= f.next {
+            f.next = Instant::now() + Duration::from_secs(6);
+            if twitch::login(&f.slug).is_some() { self.net.twitch_followed(true) } else { self.net.followed(true) }
+        }
+        if closed {
+            self.accounts.follow = None;
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// Seguir ou Seguindo, à direita do nome da live.
+    pub(super) fn follow_button(&mut self, ui: &mut Ui, top: Rect, slug: &str) {
+        let paint = Paint::of(slug);
+        let on = self.followed.iter().any(|s| s == slug);
+        let (text, fill, ink, tip) = if on {
+            ("Seguindo", HOVER, TEXT, "Abre a página do canal, para deixar de seguir")
+        } else {
+            ("Seguir", paint.fill, paint.ink, "Abre a página do canal: clique em Seguir nela")
+        };
+        let size = vec2(if on { 84.0 } else { 68.0 }, 30.0);
+        let rect = Rect::from_min_size(pos2(top.right() - size.x - 12.0, top.center().y - 15.0), size);
+        let button = egui::Button::new(RichText::new(text).size(13.0).color(ink)).fill(fill).corner_radius(6);
+        if ui.put(rect, button).on_hover_text(tip).clicked() {
+            self.follow_page(slug);
+        }
+    }
+
     pub(super) fn load_accounts(&mut self) {
         self.net.token = account::load();
         self.net.twitch = twitch::Session::load().map(Arc::new);

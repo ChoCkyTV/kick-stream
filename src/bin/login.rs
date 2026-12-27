@@ -20,10 +20,13 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 use wry::{WebContext, WebView, WebViewBuilder};
 
-/// Janela da Twitch: a página oficial, no mesmo navegador do player, para a
-/// conta ficar guardada nele. Fecha quando o programa manda, ou, na página de
+/// Janela com uma página oficial: o login da Twitch, no mesmo navegador do
+/// player, para a conta ficar guardada nele, ou o canal a seguir. Fecha quando o programa manda, ou, na página de
 /// login, assim que a conta entra.
-struct Twitch {
+struct Page {
+    title: &'static str,
+    /// Sessão da Kick para a página já abrir com a conta.
+    kick: Option<String>,
     context: WebContext,
     webview: Option<WebView>,
     window: Option<Window>,
@@ -33,16 +36,28 @@ struct Twitch {
     seen: u32,
 }
 
-impl ApplicationHandler for Twitch {
+impl ApplicationHandler for Page {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("Entrar na Twitch").with_inner_size(LogicalSize::new(980.0, 800.0));
+        // Estreita, a Kick mostra a versão de celular, que esconde o Seguir.
+        let size = if self.title.starts_with("Seguir") { LogicalSize::new(1280.0, 860.0) } else { LogicalSize::new(980.0, 800.0) };
+        let attrs = Window::default_attributes().with_title(self.title).with_inner_size(size);
         let Ok(window) = el.create_window(attrs) else { return el.exit() };
-        match WebViewBuilder::new_with_web_context(&mut self.context).with_url(&self.url).build(&window) {
+        match WebViewBuilder::new_with_web_context(&mut self.context).with_url("about:blank").build(&window) {
             Ok(w) => {
-                let _ = webprofile::allow_account(&w);
+                if self.url != webprofile::LOGIN {
+                    let _ = webprofile::mute(&w);
+                }
+                if let Some(token) = self.kick.take() {
+                    let value = account::encode_cookie(&token);
+                    let cookie = wry::cookie::Cookie::build(("session_token", value)).domain("kick.com").path("/").secure(true);
+                    let _ = w.set_cookie(&cookie.build());
+                } else {
+                    let _ = webprofile::allow_account(&w);
+                }
+                let _ = w.load_url(&self.url);
                 self.webview = Some(w);
             }
             Err(_) => window.set_title("Não consegui abrir: falta o WebView2 da Microsoft"),
@@ -74,10 +89,7 @@ impl ApplicationHandler for Twitch {
     }
 }
 
-fn twitch(url: String) {
-    if !url.starts_with("https://www.twitch.tv/") {
-        return;
-    }
+fn show(title: &'static str, context: WebContext, url: String, kick: Option<String>) {
     let stop = Arc::new(AtomicBool::new(false));
     let end = stop.clone();
     // O programa segura a outra ponta: quando solta, ou fecha, esta janela sai.
@@ -85,8 +97,8 @@ fn twitch(url: String) {
         let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
         end.store(true, Ordering::Relaxed);
     });
-    let mut app = Twitch {
-        context: webprofile::context(), webview: None, window: None, url, stop,
+    let mut app = Page {
+        title, kick, context, webview: None, window: None, url, stop,
         next_check: Instant::now() + Duration::from_secs(1), seen: 0,
     };
     if let Ok(el) = EventLoop::new() {
@@ -159,13 +171,28 @@ impl ApplicationHandler for Login {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
-    if let (Some("twitch"), Some(url)) = (args.next().as_deref(), args.next()) {
-        return twitch(url);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let name = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b));
+    match args[..] {
+        ["twitch", url] if url.starts_with("https://www.twitch.tv/") => {
+            return show("Entrar na Twitch", webprofile::context(), url.into(), None);
+        }
+        ["seguir", "twitch", login] if name(login) => {
+            return show("Seguir na Twitch", webprofile::context(), format!("https://www.twitch.tv/{login}"), None);
+        }
+        ["seguir", "kick", slug] if name(slug) => {}
+        [] => {}
+        _ => return,
     }
     // Perfil temporário: nada do navegador fica no PC depois do login.
     let dir: PathBuf =
         std::env::temp_dir().join(format!("{}{}", account::PROFILE_PREFIX, std::process::id()));
+    if let ["seguir", _, slug] = args[..] {
+        show("Seguir na Kick", WebContext::new(Some(dir)), format!("https://kick.com/{slug}"), account::load());
+        account::sweep_profiles_wait(Duration::from_secs(10));
+        return;
+    }
     let mut app = Login {
         context: WebContext::new(Some(dir.clone())),
         webview: None,

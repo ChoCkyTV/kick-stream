@@ -22,6 +22,10 @@ Clique ou arraste na barra verde embaixo do vídeo. As setas para os lados
 pulam 10 segundos. Só aparece quando o canal grava a live. Na Twitch,
 precisa estar com a conta conectada.
 
+SEGUIR
+O botão Seguir fica no alto da live, à direita. Ele abre a página do canal numa
+janela: clique em Seguir nela, e o canal entra na sua lista em alguns segundos.
+
 TWITCH
 Os canais da Twitch aparecem em roxo. O vídeo toca no player oficial dela, com
 os anúncios dela. Com sub sem anúncios no canal, entre na conta para o player

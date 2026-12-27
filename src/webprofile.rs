@@ -27,6 +27,13 @@ pub fn allow_account(view: &WebView) -> windows_core::Result<()> {
     }
 }
 
+/// A live toca no programa; a página não precisa de som.
+pub fn mute(view: &WebView) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    // SAFETY: como em `allow_account`.
+    unsafe { view.webview().cast::<ICoreWebView2_8>()?.SetIsMuted(true) }
+}
+
 /// Apaga a conta e tudo que o navegador guardou. Ele leva um instante para
 /// soltar os arquivos depois de fechado.
 pub fn erase() -> bool {
