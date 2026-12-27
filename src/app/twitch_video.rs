@@ -1,10 +1,11 @@
 //! Lives da Twitch na tela. O player dela é uma janela por cima da nossa, em
 //! que não dá para desenhar: os nossos botões ficam em faixas em volta dele.
-use super::{App, BG, DIM, Paint, Status, TEXT, clipped, icon_button, is_fullscreen, theater_icon, viewers};
+use super::{App, BG, DIM, HIDE_CONTROLS, Paint, Status, TEXT, clipped, icon_button, is_fullscreen, theater_icon, viewers};
 use crate::embed::{Embed, Event};
 use crate::{twitch, webprofile};
-use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Ui, UiBuilder, ViewportCommand, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Pos2, Rect, RichText, Ui, UiBuilder, ViewportCommand, pos2, vec2};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const TOP: f32 = 46.0;
@@ -29,34 +30,87 @@ pub struct TwitchVideo {
     open: HashMap<String, Embed>,
     /// Onde ele fica neste quadro.
     area: Option<Rect>,
-    /// A faixa de botões está à vista.
-    controls: bool,
+    /// Última posição do mouse.
+    mouse: Option<Pos2>,
     /// Escolhendo a resolução.
     choosing: bool,
 }
 
-/// Em tela cheia o player recebe o mouse e o teclado; o Windows conta onde
-/// está o mouse e se o Esc foi apertado com a nossa janela na frente.
-fn outside(ppp: f32) -> (Option<egui::Pos2>, bool) {
-    #[repr(C)]
-    struct Point(i32, i32);
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetCursorPos(p: *mut Point) -> i32;
-        fn GetAsyncKeyState(key: i32) -> i16;
-        fn GetForegroundWindow() -> isize;
-        fn GetWindowThreadProcessId(window: isize, process: *mut u32) -> u32;
-        fn ScreenToClient(window: isize, p: *mut Point) -> i32;
-    }
+/// Há uma live da Twitch à vista, com o player recebendo o mouse.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
+struct Point(i32, i32);
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetCursorPos(p: *mut Point) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
+    fn GetForegroundWindow() -> isize;
+    fn GetWindowThreadProcessId(window: isize, process: *mut u32) -> u32;
+    fn ScreenToClient(window: isize, p: *mut Point) -> i32;
+    fn WindowFromPoint(p: Point) -> isize;
+    fn GetAncestor(window: isize, which: u32) -> isize;
+}
+
+fn ours(window: isize) -> bool {
+    let mut owner = 0;
+    // SAFETY: só lê, numa variável local; uma janela que não existe dá zero.
+    unsafe { GetWindowThreadProcessId(window, &mut owner) };
+    owner == std::process::id()
+}
+
+/// O player recebe o mouse e o teclado; o Windows conta onde está o mouse, se
+/// for sobre a nossa janela, e se o Esc foi apertado com ela na frente.
+fn outside() -> (Option<Point>, bool) {
+    const ROOT: u32 = 2;
     // SAFETY: só lê estado do sistema, em variáveis locais.
     unsafe {
-        let (mut p, mut owner, window) = (Point(0, 0), 0, GetForegroundWindow());
-        GetWindowThreadProcessId(window, &mut owner);
-        if owner != std::process::id() || GetCursorPos(&mut p) == 0 || ScreenToClient(window, &mut p) == 0 {
-            return (None, false);
+        let esc = GetAsyncKeyState(0x1B) < 0 && ours(GetForegroundWindow());
+        let mut p = Point(0, 0);
+        if GetCursorPos(&mut p) == 0 {
+            return (None, esc);
         }
-        (Some(pos2(p.0 as f32, p.1 as f32) / ppp), GetAsyncKeyState(0x1B) < 0)
+        let window = GetAncestor(WindowFromPoint(p), ROOT);
+        let here = ours(window) && ScreenToClient(window, &mut p) != 0;
+        (here.then_some(p), esc)
     }
+}
+
+/// Acorda a nossa tela só quando o mouse anda ou o Esc é apertado: sobre o
+/// player, nada disso chega até ela.
+fn watch(ctx: &egui::Context) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    WATCHING.store(true, Ordering::Relaxed);
+    ONCE.call_once(|| {
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut last = None;
+            loop {
+                std::thread::sleep(Duration::from_millis(60));
+                if !WATCHING.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let (mouse, esc) = outside();
+                if esc || mouse != last {
+                    ctx.request_repaint();
+                }
+                last = mouse;
+            }
+        });
+    });
+}
+
+/// O vídeo cabe entre as faixas sem diminuir?
+fn fits(rect: Rect) -> bool {
+    rect.width() * 9.0 / 16.0 <= rect.height() - TOP - BAR
+}
+
+/// O mouse aqui traz os controles? Quando eles diminuem o vídeo, só perto do
+/// alto e de baixo.
+fn calls(rect: Rect, mouse: Pos2) -> bool {
+    rect.contains(mouse) && (fits(rect) || mouse.y < rect.top() + TOP || mouse.y > rect.bottom() - BAR)
 }
 
 impl App {
@@ -121,27 +175,42 @@ impl App {
     pub(super) fn twitch_player(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let mut rect = ui.max_rect();
-        let mut controls = true;
-        if is_fullscreen(&ctx) {
-            // As faixas só aparecem com o mouse no alto ou embaixo da tela.
-            let (mouse, esc) = outside(ctx.pixels_per_point());
-            let (top, low) = if self.twitch_video.controls { (TOP, BAR) } else { (4.0, 4.0) };
-            controls = mouse.is_some_and(|m| m.y < rect.top() + top || m.y > rect.bottom() - low) || self.twitch_video.choosing;
-            if esc {
-                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
-            }
-            ctx.request_repaint_after(Duration::from_millis(80));
+        watch(&ctx);
+        let (mouse, esc) = outside();
+        let mouse = mouse.map(|p| pos2(p.0 as f32, p.1 as f32) / ctx.pixels_per_point());
+        #[cfg(feature = "ui-test")]
+        let mouse = ctx.input(|i| i.pointer.latest_pos()).or(mouse);
+        if esc && is_fullscreen(&ctx) {
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
         }
-        self.twitch_video.controls = controls;
+        let moved = mouse != std::mem::replace(&mut self.twitch_video.mouse, mouse);
+        // Arrastando o volume, o mouse pode sair da faixa.
+        let near = mouse.is_some_and(|m| calls(rect, m));
+        let dragging = ctx.input(|i| i.pointer.any_down()) && self.last_activity.elapsed() < HIDE_CONTROLS;
+        if near && moved || dragging {
+            self.last_activity = Instant::now();
+        }
+        let playing = self.player.as_ref().is_some_and(|p| matches!(p.status, Status::Playing) && p.paused_at.is_none());
+        let keep = !playing || self.twitch_video.choosing;
+        let idle = self.last_activity.elapsed();
+        let controls = keep || idle < HIDE_CONTROLS;
+        if controls && !keep {
+            ctx.request_repaint_after(HIDE_CONTROLS - idle);
+        }
+        let bar = rect.with_min_y(rect.bottom() - BAR);
+        let top = rect.with_max_y(rect.top() + TOP);
+        // Onde o vídeo cabe entre as faixas ele nem se mexe quando elas somem.
+        if controls || fits(rect) {
+            rect = Rect::from_min_max(top.left_bottom(), bar.right_top());
+        }
         if controls {
-            let bar = rect.with_min_y(rect.bottom() - BAR);
-            rect.max.y = bar.min.y;
             self.twitch_bar(ui, bar);
-            let top = rect.with_max_y(rect.top() + TOP);
-            rect.min.y = top.max.y;
             if self.twitch_title(ui, top) {
                 return;
             }
+        } else {
+            ui.painter().rect_filled(top, 0.0, Color32::BLACK);
+            ui.painter().rect_filled(bar, 0.0, Color32::BLACK);
         }
         self.cover(ui, rect);
         let Some(p) = &self.player else { return };
@@ -300,6 +369,9 @@ impl App {
     /// Cria, move e fecha os players conforme as abas, no fim de cada quadro.
     pub(super) fn sync_twitch(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let area = self.twitch_video.area.take();
+        if area.is_none() {
+            WATCHING.store(false, Ordering::Relaxed);
+        }
         let wanted: Vec<String> = (0..self.tabs.len())
             .filter_map(|i| self.tab_player(i))
             .filter(|p| twitch::login(&p.slug).is_some() && p.retry_at.is_none() && !matches!(p.status, Status::Message(_)))
@@ -406,5 +478,21 @@ impl App {
         if let Some(p) = parked.chain(self.player.as_mut()).find(|p| p.slug == slug) {
             p.status = status;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_come_with_the_mouse() {
+        let theater = Rect::from_min_size(pos2(0.0, 0.0), vec2(1580.0, 1040.0));
+        assert!(calls(theater, pos2(800.0, 500.0)));
+        let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
+        assert!(!calls(full, pos2(900.0, 500.0)));
+        assert!(calls(full, pos2(900.0, 1070.0)) && calls(full, pos2(900.0, 10.0)));
+        // No chat ao lado ou no outro monitor.
+        assert!(!calls(theater, pos2(1700.0, 1030.0)) && !calls(full, pos2(2500.0, 1070.0)));
     }
 }
