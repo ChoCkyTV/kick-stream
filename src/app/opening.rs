@@ -52,12 +52,6 @@ impl App {
         opening.is_some_and(|o| o.over_home && o.start.elapsed() < GROW)
     }
 
-    /// A prévia ainda está crescendo?
-    pub(super) fn growing(&self) -> bool {
-        let opening = self.player.as_ref().and_then(|p| p.opening.as_ref());
-        opening.is_some_and(|o| o.start.elapsed() < GROW)
-    }
-
     /// Desenha a prévia crescendo, por cima da janela toda.
     pub(super) fn grow(&mut self, ctx: &egui::Context, window: Rect) {
         let Some(p) = &self.player else { return };

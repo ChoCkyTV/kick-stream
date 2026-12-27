@@ -1,18 +1,16 @@
-mod accounts;
 mod chat_panel;
 mod chat_settings;
 mod opening;
 mod rewind;
 mod tabs;
-mod twitch_video;
 mod updater;
 
+use crate::account;
 use crate::chat::Chat;
 use crate::config::{Config, parse_slug};
 use crate::mpv::{Event, Mpv, ProcAddress};
 use crate::voice::Voice;
-use crate::twitch;
-use crate::net::{self, Followed, Hit, Live, Msg, Net, Variant};
+use crate::net::{self, FollowError, Followed, Hit, Live, Msg, Net, Variant};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Frame, Key, Margin, Pos2, Rect,
     RichText, Sense, TextureHandle, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
@@ -22,12 +20,10 @@ use chat_panel::{Compose, Sticker};
 use rewind::Rewind;
 use tabs::Tab;
 use std::collections::{HashMap, HashSet};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 const GREEN: Color32 = Color32::from_rgb(83, 252, 24);
-/// Roxo da Twitch: cheio, para botões, e claro, para linhas e textos.
-const PURPLE: Color32 = Color32::from_rgb(145, 70, 255);
-const LILAC: Color32 = Color32::from_rgb(169, 112, 255);
 const BG: Color32 = Color32::from_rgb(14, 16, 15);
 const PANEL: Color32 = Color32::from_rgb(20, 23, 21);
 const HOVER: Color32 = Color32::from_rgb(32, 37, 34);
@@ -40,27 +36,6 @@ const REFRESH: Duration = Duration::from_secs(60);
 const THUMB_AGE: Duration = Duration::from_secs(55);
 const HIDE_CONTROLS: Duration = Duration::from_millis(2500);
 const MAX_RETRIES: u32 = 5;
-
-/// As cores do site de um canal.
-#[derive(Clone, Copy)]
-struct Paint {
-    /// Detalhes: linhas, bolinhas, textos curtos.
-    line: Color32,
-    /// Fundo de botão, e a letra em cima dele.
-    fill: Color32,
-    ink: Color32,
-    /// Nome do canal nas listas.
-    name: Color32,
-}
-
-impl Paint {
-    fn of(slug: &str) -> Self {
-        match twitch::login(slug) {
-            Some(_) => Self { line: LILAC, fill: PURPLE, ink: Color32::WHITE, name: Color32::from_rgb(203, 172, 255) },
-            None => Self { line: GREEN, fill: GREEN, ink: BG, name: Color32::from_rgb(176, 247, 150) },
-        }
-    }
-}
 
 #[derive(Default)]
 struct Channel {
@@ -120,7 +95,7 @@ pub struct App {
     /// O campo de mensagem estava com o foco no último quadro.
     typing: bool,
     generation: u64,
-    /// Canais seguidos pelas contas, na ordem de cada site.
+    /// Canais seguidos pela conta, na ordem da Kick.
     followed: Vec<String>,
     /// A Kick manda os ao vivo primeiro? Se sim, dá para ler só o começo.
     live_first: bool,
@@ -131,17 +106,16 @@ pub struct App {
     profile: chat_settings::Profile,
     /// O chat está numa janela só dele.
     popout: bool,
-    /// Pedido das configurações para esconder o chat, feito no fim do quadro.
-    hide_chat: bool,
-    accounts: accounts::Accounts,
-    twitch_video: twitch_video::TwitchVideo,
+    login: Option<Child>,
+    account_note: String,
+    /// Nome e foto da conta conectada.
+    me: (String, String),
     #[cfg(feature = "ui-test")]
     script: Script,
     last_refresh: Instant,
     query: String,
     query_edited: Option<Instant>,
-    /// Resultados da Kick e da Twitch, cada um quando chega.
-    hits: [Option<Result<Vec<Hit>, String>>; 2],
+    hits: Option<Result<Vec<Hit>, String>>,
     muted: bool,
     sidebar: bool,
     stats: bool,
@@ -183,15 +157,15 @@ impl App {
             settings: None,
             profile: Default::default(),
             popout: false,
-            hide_chat: false,
-            accounts: Default::default(),
-            twitch_video: Default::default(),
+            login: None,
+            account_note: String::new(),
+            me: Default::default(),
             #[cfg(feature = "ui-test")]
             script: Script::load(&cc.egui_ctx),
             last_refresh: Instant::now(),
             query: String::new(),
             query_edited: None,
-            hits: [None, None],
+            hits: None,
             muted: false,
             sidebar: true,
             stats: false,
@@ -200,7 +174,8 @@ impl App {
             title: String::new(),
             cfg,
         };
-        app.load_accounts();
+        app.net.token = account::load();
+        app.session_changed();
         for slug in app.cfg.channels.clone() {
             app.net.profile(&slug);
         }
@@ -215,10 +190,7 @@ impl App {
     fn refresh(&mut self) {
         self.last_refresh = Instant::now();
         // De tempos em tempos relê tudo, para pegar canais recém-seguidos.
-        let any = |on_twitch| self.followed.iter().any(|s| twitch::login(s).is_some() == on_twitch);
-        let all = self.refreshes % 10 == 0;
-        let full = !any(false) || !self.live_first || all;
-        self.net.twitch_followed(!any(true) || all);
+        let full = self.followed.is_empty() || !self.live_first || self.refreshes % 10 == 0;
         self.refreshes += 1;
         // A cada três horas com o programa aberto.
         if self.refreshes % 180 == 0 {
@@ -254,18 +226,14 @@ impl App {
         all
     }
 
-    /// `on_twitch` diz de qual site é a lista; a do outro não muda.
-    fn receive_followed(&mut self, on_twitch: bool, full: bool, list: Vec<Followed>) {
+    fn receive_followed(&mut self, full: bool, list: Vec<Followed>) {
         let seen: HashSet<String> = list.iter().map(|f| f.slug.clone()).collect();
-        let other = |s: &String| twitch::login(s).is_some() != on_twitch;
-        if full && on_twitch {
-            self.followed.retain(other);
-        } else if full {
+        if full {
             let first_offline = list.iter().position(|f| f.live.is_none()).unwrap_or(list.len());
             self.live_first = list[first_offline..].iter().all(|f| f.live.is_none());
-            self.followed.retain(other);
+            self.followed.clear();
         } else {
-            for slug in self.followed.iter().filter(|s| !other(s) && !seen.contains(*s)) {
+            for slug in self.followed.iter().filter(|s| !seen.contains(*s)) {
                 if let Some(c) = self.channels.get_mut(slug) {
                     c.live = None;
                 }
@@ -297,6 +265,46 @@ impl App {
         }
     }
 
+    fn start_login(&mut self) {
+        let exe = std::env::current_exe().unwrap_or_default().with_file_name("KickLogin.exe");
+        self.account_note.clear();
+        match std::process::Command::new(exe).spawn() {
+            Ok(child) => self.login = Some(child),
+            Err(_) => self.account_note = "Não achei o KickLogin.exe".into(),
+        }
+    }
+
+    fn poll_login(&mut self, ctx: &egui::Context) {
+        let Some(child) = &mut self.login else { return };
+        // A sessão é gravada antes de a janela terminar de fechar.
+        let token = account::load();
+        let closed = !matches!(child.try_wait(), Ok(None));
+        if token.is_some() || closed {
+            if token.is_some() {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            } else {
+                self.account_note = "O login não foi concluído".into();
+            }
+            self.login = None;
+            self.net.token = token;
+            self.session_changed();
+            self.refreshes = 0;
+            self.refresh();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn logout(&mut self) {
+        account::clear();
+        self.net.token = None;
+        self.me = Default::default();
+        self.session_changed();
+        self.followed.clear();
+        self.refresh();
+    }
+
     fn add(&mut self, slug: &str) {
         if !self.listed().iter().any(|c| c == slug) {
             self.cfg.channels.push(slug.to_owned());
@@ -315,7 +323,7 @@ impl App {
     fn name(&self, slug: &str) -> String {
         match self.channels.get(slug) {
             Some(c) if !c.name.is_empty() => c.name.clone(),
-            _ => twitch::login(slug).unwrap_or(slug).to_owned(),
+            _ => slug.to_owned(),
         }
     }
 
@@ -329,15 +337,7 @@ impl App {
             }
         };
         self.mpv.set("pause", "no");
-        // O vídeo da Twitch abre no player dela.
-        if twitch::login(slug).is_none() {
-            self.net.play(slug, self.generation);
-        } else {
-            self.net.twitch_recording(slug, self.generation);
-            if !self.channels.get(slug).is_some_and(|c| c.live.is_some()) {
-                self.net.live(slug);
-            }
-        }
+        self.net.play(slug, self.generation);
         let live = self.channels.get(slug).and_then(|c| c.live.clone()).unwrap_or_default();
         self.player = Some(Player {
             slug: slug.to_owned(),
@@ -400,7 +400,6 @@ impl App {
                     ui.centered_and_justified(|ui| ui.label(RichText::new("Abra uma live para ver o chat aqui").color(DIM)));
                 }
             });
-            open_links(ui.ctx());
         });
     }
 
@@ -460,9 +459,6 @@ impl App {
     }
 
     fn toggle_pause(&mut self) {
-        if self.twitch_toggle() {
-            return;
-        }
         let Some(p) = &mut self.player else { return };
         match p.paused_at.take() {
             None => {
@@ -496,6 +492,26 @@ impl App {
             Msg::FollowedPage { token, list } => {
                 if self.net.token.as_ref() == Some(&token) {
                     self.merge_followed(list);
+                }
+            }
+            Msg::Me { token, name, avatar } => {
+                if self.net.token.as_ref() == Some(&token) {
+                    self.me = (name, avatar);
+                }
+            }
+            Msg::Followed { token, full, list } => {
+                // Resposta de uma sessão que já foi encerrada.
+                if self.net.token.as_ref() != Some(&token) {
+                    return;
+                }
+                self.account_note.clear();
+                match list {
+                    Ok(list) => self.receive_followed(full, list),
+                    Err(FollowError::Expired) => {
+                        self.logout();
+                        self.account_note = "A sessão expirou, entre de novo".into();
+                    }
+                    Err(FollowError::Other(e)) => self.account_note = e,
                 }
             }
             Msg::Live { slug, live } => {
@@ -550,25 +566,18 @@ impl App {
             }
             Msg::Release(release) => self.updater.found(release),
             Msg::Installer(result) => self.update_ready(ctx, result),
-            Msg::Followed { .. } | Msg::TwitchFollowed { .. } | Msg::Me { .. } | Msg::TwitchCode { .. }
-            | Msg::TwitchLogin(_) => self.account_message(ctx, msg),
-            Msg::Search { query, twitch, hits } => {
+            Msg::Search { query, hits } => {
                 if query == self.query.trim() {
-                    self.hits[usize::from(twitch)] = Some(hits);
+                    self.hits = Some(hits);
                 }
             }
-            Msg::Identity { .. } | Msg::IdentitySaved { .. } | Msg::Muted { .. } | Msg::MuteDone { .. }
-            | Msg::TwitchColor(_) => {
+            Msg::Identity { .. } | Msg::IdentitySaved { .. } | Msg::Muted { .. } | Msg::MuteDone { .. } => {
                 self.profile_message(msg)
             }
             Msg::Chat { slug, mut event } => {
-                let muted = |id| match twitch::login(&slug) {
-                    Some(_) => self.cfg.twitch_muted.iter().any(|(m, _)| *m == id),
-                    None => self.profile.is_muted(id),
-                };
                 match &mut event {
-                    crate::chat::Event::Line(l) if muted(l.user_id) => return,
-                    crate::chat::Event::History(lines) => lines.retain(|l| !muted(l.user_id)),
+                    crate::chat::Event::Line(l) if self.profile.is_muted(l.user_id) => return,
+                    crate::chat::Event::History(lines) => lines.retain(|l| !self.profile.is_muted(l.user_id)),
                     _ => {}
                 }
                 if let Some(chat) = self.chat.as_mut().filter(|c| c.slug == slug) {
@@ -730,7 +739,6 @@ impl App {
         if let Some(p) = &mut self.player {
             p.retries = 0;
             let slug = p.slug.clone();
-            self.twitch_go_live(&slug);
             self.play(&slug);
         }
     }
@@ -744,11 +752,12 @@ impl App {
         let r = ui.add(edit);
         if r.changed() {
             self.query_edited = Some(Instant::now());
-            self.hits = [None, None];
+            if self.query.trim().is_empty() {
+                self.hits = None;
+            }
         }
         if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             if let Some(slug) = parse_slug(&self.query) {
-                let slug = self.best_match(slug);
                 self.open_from_search(&slug);
             }
         }
@@ -783,49 +792,99 @@ impl App {
         });
     }
 
+    fn account(&mut self, ui: &mut Ui) {
+        self.update_button(ui);
+        if !self.account_note.is_empty() {
+            ui.label(RichText::new(&self.account_note).size(12.0).color(DIM));
+        }
+        let wide = |text: RichText, fill| {
+            egui::Button::new(text).fill(fill).min_size(vec2(230.0, 34.0))
+        };
+        if self.login.is_some() {
+            ui.label(RichText::new("Aguardando o login…").size(12.0).color(DIM));
+            if ui.add(wide(RichText::new("Cancelar login").color(TEXT), HOVER)).clicked() {
+                if let Some(mut child) = self.login.take() {
+                    let _ = child.kill();
+                    std::thread::spawn(|| account::sweep_profiles_wait(Duration::from_secs(10)));
+                }
+            }
+        } else if self.net.token.is_some() {
+            self.my_account(ui);
+        } else if ui.add(wide(RichText::new("Entrar na Kick").color(BG).strong(), GREEN)).clicked() {
+            self.start_login();
+        }
+    }
+
+    /// Foto e nome da conta conectada; o clique abre a opção de sair.
+    fn my_account(&mut self, ui: &mut Ui) {
+        let (name, avatar) = self.me.clone();
+        let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let r = r.on_hover_cursor(CursorIcon::PointingHand);
+        if r.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r)) {
+            ui.painter().rect_filled(rect, 8.0, HOVER);
+        }
+        let photo = Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), Vec2::splat(32.0));
+        let key = format!("me:{avatar}");
+        match self.images.get(&key) {
+            Some(t) => egui::Image::from_texture(t).corner_radius(16).paint_at(ui, photo),
+            None => {
+                ui.painter().circle_filled(photo.center(), 16.0, HOVER);
+                let first = name.chars().take(1).collect::<String>().to_uppercase();
+                let font = FontId::proportional(15.0);
+                ui.painter().text(photo.center(), Align2::CENTER_CENTER, first, font, TEXT);
+                if !avatar.is_empty() && self.due(key.clone()) {
+                    self.net.avatar(key, avatar);
+                }
+            }
+        }
+        ui.painter().circle_stroke(photo.center(), 17.0, egui::Stroke::new(1.6, GREEN));
+        let x = photo.right() + 10.0;
+        let shown = if name.is_empty() { "Kick" } else { &name };
+        clipped(ui, pos2(x, rect.top() + 5.0), shown, 14.0, TEXT, rect.right() - x - 4.0);
+        clipped(ui, pos2(x, rect.top() + 24.0), "Conectado na Kick", 11.5, DIM, rect.right() - x - 4.0);
+        let mut leave = false;
+        egui::Popup::menu(&r).align(egui::RectAlign::TOP_START).show(|ui| {
+            ui.set_min_width(150.0);
+            leave = ui.button("Sair da conta").clicked();
+        });
+        if leave {
+            self.logout();
+        }
+    }
+
     fn open_from_search(&mut self, slug: &str) {
         self.query.clear();
         self.query_edited = None;
-        self.hits = [None, None];
+        self.hits = None;
         self.add(slug);
         self.open_from(slug, None);
     }
 
-    /// O que o Enter abre: um endereço vale como está; um nome é procurado
-    /// primeiro na Kick e depois na Twitch.
-    fn best_match(&self, slug: String) -> String {
-        let on_twitch = format!("{}{slug}", twitch::PREFIX);
-        let has = |i: usize, slug: &str| matches!(&self.hits[i], Some(Ok(h)) if h.iter().any(|h| h.slug == slug));
-        let other_site = matches!(&self.hits[0], Some(Ok(_))) && !has(0, &slug) && has(1, &on_twitch);
-        if other_site { on_twitch } else { slug }
-    }
-
     fn search_results(&mut self, ui: &mut Ui) {
         let mut chosen = None;
-        for (site, hits) in [("Kick", &self.hits[0]), ("Twitch", &self.hits[1])] {
-            let color = if site == "Kick" { GREEN } else { LILAC };
-            ui.label(RichText::new(site).size(12.0).strong().color(color));
-            let note = match hits {
-                None => "Buscando…",
-                Some(Err(e)) => e,
-                Some(Ok(hits)) if hits.is_empty() => "Nenhum canal encontrado",
-                Some(Ok(_)) => "",
-            };
-            if !note.is_empty() {
-                ui.label(RichText::new(note).color(DIM));
+        match &self.hits {
+            None => {
+                ui.label(RichText::new("Buscando…").color(DIM));
             }
-            for h in hits.iter().flatten().flatten() {
-                let (rect, r) = ui.push_id(&h.slug, |ui| row(ui, 34.0, false)).inner;
-                let dot = if h.live { color } else { HOVER };
-                ui.painter().circle_filled(rect.left_center() + vec2(14.0, 0.0), 4.0, dot);
-                let pos = rect.left_center() + vec2(28.0, -9.0);
-                let name = if h.name.is_empty() { twitch::login(&h.slug).unwrap_or(&h.slug) } else { &h.name };
-                clipped(ui, pos, name, 14.0, TEXT, rect.right() - pos.x - 8.0);
-                if r.clicked() {
-                    chosen = Some(h.slug.clone());
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).color(DIM));
+            }
+            Some(Ok(hits)) if hits.is_empty() => {
+                ui.label(RichText::new("Nenhum canal encontrado").color(DIM));
+            }
+            Some(Ok(hits)) => {
+                for h in hits {
+                    let (rect, r) = row(ui, 34.0, false);
+                    let dot = if h.live { GREEN } else { HOVER };
+                    ui.painter().circle_filled(rect.left_center() + vec2(14.0, 0.0), 4.0, dot);
+                    let pos = rect.left_center() + vec2(28.0, -9.0);
+                    let name = if h.name.is_empty() { &h.slug } else { &h.name };
+                    clipped(ui, pos, name, 14.0, TEXT, rect.right() - pos.x - 8.0);
+                    if r.clicked() {
+                        chosen = Some(h.slug.clone());
+                    }
                 }
             }
-            ui.add_space(8.0);
         }
         if let Some(slug) = chosen {
             self.open_from_search(&slug);
@@ -849,8 +908,7 @@ impl App {
             let selected = playing.as_deref() == Some(slug);
             let (rect, r) = ui.push_id(slug, |ui| row(ui, 48.0, selected)).inner;
             let live = ch.live.as_ref();
-            let paint = Paint::of(slug);
-            let color = if live.is_some() { paint.name } else { paint.name.lerp_to_gamma(PANEL, 0.5) };
+            let color = if live.is_some() { TEXT } else { DIM };
             let av = Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(34.0));
             match self.images.get(&format!("a:{slug}")) {
                 Some(t) => {
@@ -867,7 +925,7 @@ impl App {
             if live.is_some() {
                 let c = av.right_bottom() - vec2(4.0, 4.0);
                 ui.painter().circle_filled(c, 6.0, PANEL);
-                ui.painter().circle_filled(c, 4.0, paint.line);
+                ui.painter().circle_filled(c, 4.0, GREEN);
             }
             let hovered = ui.rect_contains_pointer(rect);
             let x = av.right() + 10.0;
@@ -931,8 +989,8 @@ impl App {
         if live.is_empty() {
             let known = |s: &String| self.channels.get(s).is_some_and(|c| c.checked);
             let all = self.listed();
-            let msg = if all.is_empty() && self.net.token.is_none() && self.net.twitch.is_none() {
-                "Entre na Kick ou na Twitch, ou busque um canal ao lado"
+            let msg = if all.is_empty() && self.net.token.is_none() {
+                "Entre na sua conta ou busque um canal ao lado"
             } else if all.is_empty() && self.refreshes > 1 {
                 "Você ainda não segue nenhum canal"
             } else if !all.is_empty() && all.iter().all(known) {
@@ -961,7 +1019,6 @@ impl App {
                         continue;
                     }
                     seen.push(slug.clone());
-                    let paint = Paint::of(slug);
                     let thumb = Rect::from_min_size(rect.min, vec2(w, w * 9.0 / 16.0));
                     ui.painter().rect_filled(thumb, 10.0, HOVER);
                     if let Some(t) = self.images.get(&format!("t:{slug}")) {
@@ -973,7 +1030,7 @@ impl App {
                     }
                     if r.hovered() {
                         ui.painter().rect_stroke(
-                            thumb, 10.0, egui::Stroke::new(2.0, paint.line), egui::StrokeKind::Inside,
+                            thumb, 10.0, egui::Stroke::new(2.0, GREEN), egui::StrokeKind::Inside,
                         );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
@@ -984,13 +1041,12 @@ impl App {
                         thumb.left_bottom() + vec2(8.0, -28.0), badge.size() + vec2(22.0, 6.0),
                     );
                     ui.painter().rect_filled(b, 5.0, Color32::from_black_alpha(190));
-                    ui.painter().circle_filled(b.left_center() + vec2(9.0, 0.0), 3.0, paint.line);
+                    ui.painter().circle_filled(b.left_center() + vec2(9.0, 0.0), 3.0, GREEN);
                     ui.painter().galley(b.min + vec2(16.0, 3.0), badge, Color32::WHITE);
                     let y = thumb.bottom() + 8.0;
                     clipped(ui, pos2(rect.left(), y), &l.title, 15.0, TEXT, w);
-                    let used = clipped(ui, pos2(rect.left(), y + 21.0), &self.name(slug), 13.0, paint.name, w);
-                    let sub = format!("  ·  {}", l.category);
-                    clipped(ui, pos2(rect.left() + used, y + 21.0), &sub, 13.0, DIM, w - used);
+                    let sub = format!("{}  ·  {}", self.name(slug), l.category);
+                    clipped(ui, pos2(rect.left(), y + 21.0), &sub, 13.0, DIM, w);
                     if new_tab(ui, &r) {
                         tab = Some(slug.clone());
                     } else if r.clicked() {
@@ -1013,9 +1069,6 @@ impl App {
     }
 
     fn player(&mut self, ui: &mut Ui) {
-        if self.player.as_ref().is_some_and(|p| twitch::login(&p.slug).is_some()) {
-            return self.twitch_player(ui);
-        }
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
         let video = ui.allocate_rect(rect, Sense::click());
@@ -1038,12 +1091,11 @@ impl App {
         }
 
         let Some(p) = &self.player else { return };
-        let accent = Paint::of(&p.slug).line;
         let mut resume = false;
         match &p.status {
             Status::Loading => {
                 let r = Rect::from_center_size(rect.center(), Vec2::splat(36.0));
-                egui::Spinner::new().size(36.0).color(accent).paint_at(ui, r);
+                egui::Spinner::new().size(36.0).color(GREEN).paint_at(ui, r);
             }
             Status::Message(m) => {
                 ui.painter().text(
@@ -1090,7 +1142,6 @@ impl App {
     fn controls(&mut self, ui: &mut Ui, rect: Rect) {
         let ctx = ui.ctx().clone();
         let Some(p) = &self.player else { return };
-        let accent = Paint::of(&p.slug).line;
         let paused = p.paused_at.is_some();
         let behind = p.behind();
         let live = !paused && behind.is_none() && matches!(p.status, Status::Playing);
@@ -1117,7 +1168,7 @@ impl App {
             return;
         }
 
-        self.seek_bar(ui, bar, false);
+        self.seek_bar(ui, bar);
         let mut quality = None;
         let inner = bar.shrink2(vec2(12.0, 8.0));
         let left_ui = UiBuilder::new().max_rect(inner)
@@ -1142,7 +1193,7 @@ impl App {
                 ui.label(RichText::new(behind).size(12.0).color(Color32::WHITE));
             }
             let label = if behind.is_some() { "● VOLTAR AO VIVO" } else { "● AO VIVO" };
-            let label = RichText::new(label).size(12.0).color(if live { accent } else { DIM });
+            let label = RichText::new(label).size(12.0).color(if live { GREEN } else { DIM });
             if ui.add(egui::Button::new(label).frame(false))
                 .on_hover_text("Ir para o momento atual (R)").clicked()
             {
@@ -1156,7 +1207,7 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!is_fullscreen(&ctx)));
             }
             let theater = ui.add(icon_button("")).on_hover_text("Modo teatro (T)");
-            let color = if self.cfg.theater { accent } else { Color32::WHITE };
+            let color = if self.cfg.theater { GREEN } else { Color32::WHITE };
             theater_icon(ui, theater.rect.center(), color);
             if theater.clicked() {
                 self.toggle_theater(&ctx);
@@ -1218,7 +1269,7 @@ impl eframe::App for App {
         // O microfone nunca fica ligado sem o botão dele à vista.
         if let Some(v) = &self.voice {
             let here = self.chat.as_ref().is_some_and(|c| c.slug == v.slug);
-            let shown = here && self.chat.as_ref().is_some_and(|c| self.net.logged(&c.slug)) && (self.popout || self.chat_visible(ctx));
+            let shown = here && self.net.token.is_some() && (self.popout || self.chat_visible(ctx));
             if !shown && !v.thinking() {
                 self.voice = None;
             }
@@ -1240,7 +1291,7 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         #[cfg(feature = "ui-test")]
         {
             self.script.frames += 1;
@@ -1287,24 +1338,18 @@ impl eframe::App for App {
                     self.chat_panel(ui);
                 });
         }
-        let back = if watching {
+        let frame = if watching {
             Frame::new().fill(Color32::BLACK)
         } else {
             Frame::new().fill(BG).inner_margin(22)
         };
-        egui::CentralPanel::default().frame(back).show(ui, |ui| {
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if watching { self.player(ui) } else { self.home(ui) }
         });
         self.grow(ui.ctx(), window);
         if self.popout {
             self.chat_window(ui.ctx());
         }
-        if std::mem::take(&mut self.hide_chat) {
-            let fullscreen = is_fullscreen(ui.ctx());
-            self.toggle_chat(fullscreen);
-        }
-        self.sync_twitch(ui.ctx(), frame);
-        open_links(ui.ctx());
     }
 
     #[cfg(feature = "ui-test")]
@@ -1314,45 +1359,15 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         self.cfg.save();
-        self.end_login();
+        if let Some(mut child) = self.login.take() {
+            let _ = child.kill();
+            account::sweep_profiles_wait(Duration::from_secs(3));
+        }
         let parked = self.tabs.iter().filter_map(|t| t.mpv.as_ref());
         for mpv in parked.chain(&self.closing).chain([&self.mpv]) {
             mpv.shutdown(gl);
         }
     }
-}
-
-/// Abre no navegador padrão os links clicados neste quadro.
-fn open_links(ctx: &egui::Context) {
-    let mut urls = Vec::new();
-    ctx.output_mut(|o| o.commands.retain(|c| match c {
-        egui::OutputCommand::OpenUrl(open) => {
-            urls.push(open.url.clone());
-            false
-        }
-        _ => true,
-    }));
-    for url in urls {
-        // Sem esperar: o Windows pode demorar para abrir o navegador.
-        std::thread::spawn(move || open_link(&url));
-    }
-}
-
-fn open_link(url: &str) -> bool {
-    #[link(name = "shell32")]
-    unsafe extern "system" {
-        fn ShellExecuteW(
-            window: isize, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32,
-        ) -> isize;
-    }
-    // Só páginas: o mesmo comando abriria também um programa.
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return false;
-    }
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, file) = (wide("open"), wide(url));
-    // SAFETY: textos terminados em zero, vivos durante a chamada.
-    unsafe { ShellExecuteW(0, verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) > 32 }
 }
 
 fn is_fullscreen(ctx: &egui::Context) -> bool {
@@ -1372,16 +1387,14 @@ fn row(ui: &mut Ui, height: f32, selected: bool) -> (Rect, egui::Response) {
     (rect, r)
 }
 
-/// Uma linha de texto, cortada com "…" em `width`; devolve quanto ela ocupou.
-fn clipped(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, width: f32) -> f32 {
+/// Uma linha de texto, cortada com "…" em `width`.
+fn clipped(ui: &Ui, pos: Pos2, text: &str, size: f32, color: Color32, width: f32) {
     let mut job = egui::text::LayoutJob::simple_singleline(
         text.to_owned(), FontId::proportional(size), color,
     );
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
     let galley = ui.painter().layout_job(job);
-    let used = galley.size().x;
     ui.painter().galley(pos, galley, color);
-    used
 }
 
 fn icon_button(icon: &str) -> egui::Button<'_> {
@@ -1542,11 +1555,6 @@ impl Script {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn links() {
-        assert!(!super::open_link("C:/Windows/notepad.exe") && !super::open_link("file:///C:/"));
-    }
-
     #[test]
     fn viewer_count() {
         assert_eq!(super::viewers(898), "898");

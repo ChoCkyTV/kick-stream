@@ -1,6 +1,6 @@
 //! Abas de live. O conteúdo da aba ativa fica direto no `App`; as outras
 //! esperam aqui, ao vivo e sem som, para a troca ser imediata.
-use super::{App, BG, DIM, HOVER, PANEL, Paint, Player, Sticker, TEXT, clipped};
+use super::{App, BG, DIM, GREEN, HOVER, PANEL, Player, Sticker, TEXT, clipped};
 use crate::app::chat_panel::Compose;
 use crate::chat::Chat;
 use crate::mpv::Mpv;
@@ -232,7 +232,7 @@ impl App {
                     ui.painter().rect_filled(rect, corners, fill);
                     if active {
                         let line = rect.with_min_y(rect.bottom() - 2.0);
-                        ui.painter().rect_filled(line, 0.0, Paint::of(slug.as_deref().unwrap_or_default()).line);
+                        ui.painter().rect_filled(line, 0.0, GREEN);
                     }
                     let mut left = rect.left() + 10.0;
                     let photo = slug.as_ref().and_then(|s| self.images.get(&format!("a:{s}")));

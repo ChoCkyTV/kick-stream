@@ -1,7 +1,6 @@
 //! Painel do chat, com as medidas do chat do site da Kick: Inter 14/21,7 px,
 //! nome em negrito, selos de 19 px e emotes de 30 px.
-use super::{App, DIM, GREEN, Paint};
-use crate::twitch;
+use super::{App, DIM, GREEN};
 use crate::chat::{Badge, Chat, EmoteInfo, Line, Part, Room};
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Frame, Key, Margin, Pos2, Rect, RichText, ScrollArea,
@@ -18,7 +17,7 @@ const BADGE: f32 = 19.4;
 const EMOTE: f32 = 30.0;
 /// Casa de um emote na lista e nos recentes.
 const CELL: f32 = 38.0;
-/// Limite dos dois sites por mensagem.
+/// Limite da Kick por mensagem.
 const MAX_CHARS: usize = 500;
 
 /// Emote ou selo; os animados têm os quadros empilhados numa textura só.
@@ -34,10 +33,10 @@ impl Sticker {
         s.x * self.ends.len() as f32 / s.y
     }
 
-    fn paint(&self, ui: &Ui, rect: Rect, tint: Color32, still: bool) {
+    fn paint(&self, ui: &Ui, rect: Rect, tint: Color32) {
         let n = self.ends.len();
         let mut frame = 0;
-        if n > 1 && !still {
+        if n > 1 {
             let total = f64::from(self.ends[n - 1]);
             let now = (ui.input(|i| i.time) % total) as f32;
             frame = self.ends.iter().position(|e| now < *e).unwrap_or(0);
@@ -63,7 +62,7 @@ pub struct Reply {
 pub struct Compose {
     pub text: String,
     pub reply: Option<Reply>,
-    /// Texto e resposta a caminho; voltam para o campo se o site recusar.
+    /// Texto e resposta a caminho; voltam para o campo se a Kick recusar.
     pub sending: Option<(String, Option<Reply>)>,
     pub note: String,
     pub emotes: Vec<(String, Vec<EmoteInfo>)>,
@@ -147,18 +146,16 @@ fn format(size: f32, color: Color32, weight: f32) -> egui::TextFormat {
 /// Imagens do chat já prontas, e as que faltam pedir.
 pub struct Stickers<'a> {
     ready: &'a HashMap<String, Sticker>,
-    /// Animações desligadas: fica no primeiro quadro.
-    pub still: bool,
     asked: &'a HashSet<String>,
     pub wanted: Vec<(String, String)>,
 }
 
 impl<'a> Stickers<'a> {
     pub fn new(ready: &'a HashMap<String, Sticker>, asked: &'a HashSet<String>) -> Self {
-        Self { ready, still: false, asked, wanted: Vec::new() }
+        Self { ready, asked, wanted: Vec::new() }
     }
 
-    fn get(&mut self, key: &str, url: impl FnOnce() -> String) -> Option<&'a Sticker> {
+    fn get(&mut self, key: &str, url: impl FnOnce() -> String) -> Option<&Sticker> {
         let found = self.ready.get(key);
         if found.is_none() && !self.asked.contains(key) {
             self.wanted.push((key.to_owned(), url()));
@@ -166,11 +163,8 @@ impl<'a> Stickers<'a> {
         found
     }
 
-    fn emote(&mut self, id: &str) -> Option<&'a Sticker> {
-        self.get(id, || match id.strip_prefix("t/") {
-            Some(id) => twitch::emote_url(id),
-            None => format!("https://files.kick.com/emotes/{id}/fullsize"),
-        })
+    fn emote(&mut self, id: &str) -> Option<&Sticker> {
+        self.get(id, || format!("https://files.kick.com/emotes/{id}/fullsize"))
     }
 }
 
@@ -211,31 +205,17 @@ impl App {
 
     fn messages(&mut self, ui: &mut Ui, wanted: &mut Vec<(String, String)>) {
         let Some(chat) = &mut self.chat else { return };
-        let paint = Paint::of(&chat.slug);
         if self.cfg.activity {
-            island(ui, chat, paint.line);
+            island(ui, chat);
         } else {
             chat.activity.clear();
         }
         let mut stickers = Stickers::new(&self.stickers, &self.emotes);
-        let logged = self.net.logged(&chat.slug);
-        // Na Twitch a lista de mutados é deste programa e não precisa de conta.
-        let menu = logged || twitch::login(&chat.slug).is_some();
+        let logged = self.net.token.is_some();
         let (mut reply, mut mute) = (None, None);
-        let on_twitch = twitch::login(&chat.slug).is_some();
-        let own = self.cfg.twitch;
-        stickers.still = on_twitch && !own.animate;
-        let hide = if on_twitch { own.mask() } else { 0 };
-        let look = Look {
-            hide,
-            readable: on_twitch && own.readable,
-            // O texto citado vem sem as marcas dos filtros.
-            replies: if hide != 0 { Replies::Name } else if on_twitch && !own.replies { Replies::Mine } else { Replies::All },
-            me: self.net.twitch.as_ref().filter(|_| on_twitch).map(|t| t.name.clone()).unwrap_or_default(),
-            size: self.cfg.chat_size, times: self.cfg.chat_times, menu, reply: logged,
-        };
+        let look = Look { size: self.cfg.chat_size, times: self.cfg.chat_times, menu: logged };
         let space = self.cfg.chat_spacing;
-        let measured = [look.size, space, f32::from(look.times), ui.available_width(), f32::from(hide), look.replies as u8 as f32];
+        let measured = [look.size, space, f32::from(look.times), ui.available_width()];
         if chat.measured != measured {
             chat.measured = measured;
             chat.lines.iter_mut().for_each(|l| l.height = None);
@@ -243,19 +223,9 @@ impl App {
         let area = ui.available_rect_before_wrap();
         // Lido antes: a área de rolagem consome a rolagem.
         let up = ui.input(|i| i.smooth_scroll_delta().y > 0.0);
-        let over = ui.rect_contains_pointer(area);
-        let hold = on_twitch && (own.pause & 1 != 0 && over || own.pause & 2 != 0 && ui.input(|i| i.modifiers.alt));
-        let held = chat.read_slowly(hold || !on_twitch && self.cfg.chat_slow && over, hold);
-        if held > 0 {
+        let reading = self.cfg.chat_slow && ui.rect_contains_pointer(area);
+        if chat.read_slowly(reading) {
             ui.ctx().request_repaint_after(Chat::SLOW_STEP);
-        }
-        if hold && !chat.paused {
-            // Só um aviso: o clique passa para o que estiver embaixo.
-            let at = Rect::from_center_size(area.center_bottom() - vec2(0.0, 24.0), vec2(200.0, 28.0));
-            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("chat segurado")));
-            p.rect_filled(at, 14.0, Color32::from_black_alpha(215));
-            let text = if held > 0 { format!("Chat pausado  ·  +{held}") } else { "Chat pausado".into() };
-            p.text(at.center(), Align2::CENTER_CENTER, text, FontId::proportional(13.0), Color32::WHITE);
         }
         let moving = ui.rect_contains_pointer(area) && (up || ui.input(|i| i.pointer.any_down()));
         let mut jump = false;
@@ -267,8 +237,8 @@ impl App {
             };
             let at = Rect::from_center_size(area.center_bottom() - vec2(0.0, 24.0), vec2(220.0, 32.0));
             let place = egui::Area::new(egui::Id::unique("chat pausado")).fixed_pos(at.min).show(ui.ctx(), |ui| {
-                let text = RichText::new(format!("⬇  {news}")).size(13.0).color(paint.ink);
-                ui.add(egui::Button::new(text).fill(paint.fill).corner_radius(16).min_size(at.size())).clicked()
+                let text = RichText::new(format!("⬇  {news}")).size(13.0).color(super::BG);
+                ui.add(egui::Button::new(text).fill(GREEN).corner_radius(16).min_size(at.size())).clicked()
             });
             if place.inner {
                 chat.resume();
@@ -327,22 +297,18 @@ impl App {
             self.compose.focus = true;
         }
         if let Some((user, name)) = mute {
-            self.mute(user, name, true);
+            self.net.mute(user, name, true);
         }
     }
 
     fn composer(&mut self, ui: &mut Ui, wanted: &mut Vec<(String, String)>) {
         ui.spacing_mut().item_spacing.y = 6.0;
-        let Some(slug) = self.chat.as_ref().map(|c| c.slug.clone()) else { return };
-        let paint = Paint::of(&slug);
-        let on_twitch = twitch::login(&slug).is_some();
-        if !self.net.logged(&slug) {
+        if self.net.token.is_none() {
             self.typing = false;
-            let text = format!("Entre na {} para conversar", if on_twitch { "Twitch" } else { "Kick" });
-            let text = RichText::new(text).color(paint.ink).strong();
-            let button = egui::Button::new(text).fill(paint.fill).min_size(vec2(ui.available_width(), 40.0));
-            if ui.add_enabled(!self.logging_in(&slug), button).clicked() {
-                self.start_login(&slug);
+            let text = RichText::new("Entre na Kick para conversar").color(super::BG).strong();
+            let button = egui::Button::new(text).fill(GREEN).min_size(vec2(ui.available_width(), 40.0));
+            if ui.add_enabled(self.login.is_none(), button).clicked() {
+                self.start_login();
             }
             return;
         }
@@ -424,14 +390,14 @@ impl App {
                     let tip = match &self.voice {
                         Some(v) if v.thinking() => {
                             let at = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
-                            egui::Spinner::new().size(18.0).color(paint.line).paint_at(ui, at);
+                            egui::Spinner::new().size(18.0).color(GREEN).paint_at(ui, at);
                             "Escrevendo…"
                         }
                         Some(v) => {
                             // O círculo acompanha a voz.
                             let size = 11.0 + 5.0 * v.level();
-                            ui.painter().circle_filled(rect.center(), size, paint.line.gamma_multiply(0.3));
-                            microphone(ui, rect.center(), paint.line);
+                            ui.painter().circle_filled(rect.center(), size, GREEN.gamma_multiply(0.3));
+                            microphone(ui, rect.center(), GREEN);
                             ui.ctx().request_repaint_after(Duration::from_millis(33));
                             "Terminar de falar"
                         }
@@ -451,7 +417,7 @@ impl App {
                         c.focus = true;
                     }
                     let (rect, r) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                    let color = if c.picker { paint.line } else { Color32::WHITE };
+                    let color = if c.picker { GREEN } else { Color32::WHITE };
                     smile(ui, rect.center(), color);
                     if r.on_hover_text("Emotes").clicked() {
                         c.picker = !c.picker;
@@ -464,8 +430,8 @@ impl App {
             egui::Layout::right_to_left(Align::Center),
             |ui| {
                 let ready = !c.text.trim().is_empty() && c.sending.is_none();
-                let label = RichText::new("Chat").color(paint.ink).variation(b"wght", 700.0);
-                let button = egui::Button::new(label).fill(paint.fill).min_size(vec2(58.0, 32.0));
+                let label = RichText::new("Chat").color(super::BG).variation(b"wght", 700.0);
+                let button = egui::Button::new(label).fill(GREEN).min_size(vec2(58.0, 32.0));
                 submit |= ui.add_enabled(ready, button).clicked();
                 submit &= ready;
                 let left = MAX_CHARS.saturating_sub(c.text.chars().count());
@@ -480,9 +446,7 @@ impl App {
         if submit && room.id != 0 {
             let content = encode(&c.text, &c.emotes);
             c.note.clear();
-            // Na Twitch vai só o nome do emote, que é mais curto.
-            let sent = if on_twitch { twitch::plain(&content) } else { content.clone() };
-            if sent.chars().count() > MAX_CHARS {
+            if content.chars().count() > MAX_CHARS {
                 c.note = "Mensagem longa demais".into();
                 return;
             }
@@ -506,7 +470,7 @@ fn reply_button(ui: &mut Ui, message: Rect, id: &str) -> bool {
 }
 
 /// Aviso do momento, com uma barra que mostra o tempo dele.
-fn island(ui: &mut Ui, chat: &mut Chat, accent: Color32) {
+fn island(ui: &mut Ui, chat: &mut Chat) {
     let Some(a) = chat.activity.front() else { return };
     let since = *chat.activity_since.get_or_insert_with(Instant::now);
     let left = 1.0 - since.elapsed().as_secs_f32() / a.seconds;
@@ -520,42 +484,24 @@ fn island(ui: &mut Ui, chat: &mut Chat, accent: Color32) {
     let r = frame.inner_margin(Margin { left: 12, right: 12, top: 9, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         let mut job = LayoutJob::default();
-        job.append("★  ", 0.0, format(SIZE, accent, 700.0));
+        job.append("★  ", 0.0, format(SIZE, GREEN, 700.0));
         job.append(&a.user, 0.0, format(SIZE, Color32::WHITE, 700.0));
         job.append(&format!(" {}", a.text), 0.0, format(SIZE, Color32::WHITE, 400.0));
         ui.add(egui::Label::new(job).selectable(false));
     });
     let rect = r.response.rect;
     let bar = Rect::from_min_size(rect.left_bottom() + vec2(12.0, -6.0), vec2((rect.width() - 24.0) * left, 2.5));
-    ui.painter().rect_filled(bar, 1.0, accent);
+    ui.painter().rect_filled(bar, 1.0, GREEN);
     ui.add_space(6.0);
     ui.ctx().request_repaint_after(Duration::from_millis(50));
 }
 
 /// Como as mensagens são desenhadas.
 struct Look {
-    /// Filtros ligados, como em `Part::Flagged`.
-    hide: u8,
-    readable: bool,
-    replies: Replies,
-    /// Nome da conta neste site.
-    me: String,
     size: f32,
     times: bool,
     /// Clicar no nome abre um menu.
     menu: bool,
-    /// Dá para responder, porque há conta.
-    reply: bool,
-}
-
-/// O que mostrar em cima de uma resposta.
-#[derive(Clone, Copy, PartialEq)]
-enum Replies {
-    All,
-    /// Só nas que envolvem a própria conta.
-    Mine,
-    /// Só quem foi respondido.
-    Name,
 }
 
 enum NameMenu {
@@ -579,7 +525,7 @@ pub fn paint_badge(ui: &Ui, rect: Rect, badge: &Badge, room: &Room, stickers: &m
     match (url, badge) {
         (Some(url), _) => {
             if let Some(s) = stickers.get(url, || url.to_owned()) {
-                s.paint(ui, rect, Color32::WHITE, stickers.still);
+                s.paint(ui, rect, Color32::WHITE);
             }
         }
         (None, Badge::Kind(kind)) => draw_badge(ui, rect, kind),
@@ -593,12 +539,9 @@ fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, look:
     // Selos e emotes acompanham o tamanho da letra.
     let scale = size / SIZE;
     let (row, badge_size, emote) = (LINE * scale, BADGE * scale, EMOTE * scale);
-    let mine = |user: &str| !look.me.is_empty() && user.eq_ignore_ascii_case(&look.me);
-    let quoted = line.reply.as_ref().filter(|(to, _)| look.replies != Replies::Mine || mine(to) || mine(&line.user));
-    if let Some((user, text)) = quoted {
-        let text = if look.replies == Replies::Name { String::new() } else { format!(": {text}") };
+    if let Some((user, text)) = &line.reply {
         let mut job = LayoutJob::single_section(
-            format!("Respondendo a @{user}{text}"),
+            format!("Respondendo a @{user}: {text}"),
             format(12.0 * scale, DIM, 400.0),
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width());
@@ -615,9 +558,8 @@ fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, look:
             paint_badge(ui, rect, badge, room, stickers);
             r.on_hover_text(badge.title());
         }
-        let color = if look.readable { twitch::readable(line.color) } else { line.color };
         let mut name = LayoutJob::default();
-        name.append(&line.user, 0.0, format(size, color, 700.0));
+        name.append(&line.user, 0.0, format(size, line.color, 700.0));
         name.append(":", 0.0, format(size, Color32::WHITE, 700.0));
         let name = ui.label(name);
         if look.menu && line.user_id != 0 {
@@ -625,8 +567,8 @@ fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, look:
             let r = ui.interact(name.rect, egui::Id::unique(("nome", &line.id)), Sense::click());
             egui::Popup::menu(&r).show(|ui| {
                 ui.set_min_width(150.0);
-                ui.label(RichText::new(&line.user).strong().color(color));
-                if look.reply && ui.button("Responder").clicked() {
+                ui.label(RichText::new(&line.user).strong().color(line.color));
+                if ui.button("Responder").clicked() {
                     chosen = Some(NameMenu::Reply);
                 }
                 if ui.button("Mutar usuário").on_hover_text("As mensagens da pessoa somem só para você").clicked() {
@@ -637,11 +579,7 @@ fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, look:
         }
         for part in &line.parts {
             match part {
-                Part::Flagged(kinds, _) if kinds & look.hide != 0 => {
-                    let label = LayoutJob::single_section("***".into(), format(size, DIM, 700.0));
-                    ui.label(label).on_hover_text("Escondido pelos filtros de chat");
-                }
-                Part::Text(t) | Part::Flagged(_, t) => {
+                Part::Text(t) => {
                     ui.label(LayoutJob::single_section(t.clone(), format(size, Color32::WHITE, 400.0)));
                 }
                 Part::Link(url) => {
@@ -660,7 +598,7 @@ fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, look:
                     let (rect, r) = ui.allocate_exact_size(vec2(width, row), Sense::hover());
                     if let Some(s) = sticker {
                         let rect = Rect::from_center_size(rect.center(), vec2(width, emote));
-                        s.paint(ui, rect, Color32::WHITE, stickers.still);
+                        s.paint(ui, rect, Color32::WHITE);
                     }
                     r.on_hover_text(name);
                 }
@@ -709,7 +647,7 @@ fn emote_cell(ui: &mut Ui, e: &EmoteInfo, alpha: u8, stickers: &mut Stickers) ->
         let ratio = s.ratio();
         let size = if ratio > 1.0 { vec2(32.0, 32.0 / ratio) } else { vec2(32.0 * ratio, 32.0) };
         let tint = Color32::from_white_alpha(alpha);
-        s.paint(ui, Rect::from_center_size(rect.center(), size), tint, stickers.still);
+        s.paint(ui, Rect::from_center_size(rect.center(), size), tint);
     }
     r
 }

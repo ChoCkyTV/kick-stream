@@ -4,11 +4,9 @@ mod account;
 mod app;
 mod chat;
 mod config;
-mod embed;
 mod mpv;
 mod net;
 mod profile;
-mod twitch;
 mod update;
 mod voice;
 
@@ -46,7 +44,7 @@ fn main() -> eframe::Result {
     )
 }
 
-/// Quadrado arredondado, metade verde e metade roxo, com um "play" ciano.
+/// Quadrado verde arredondado com um "play" ciano.
 fn icon() -> egui::IconData {
     const N: i32 = 64;
     let mut rgba = Vec::with_capacity((N * N * 4) as usize);
@@ -57,12 +55,11 @@ fn icon() -> egui::IconData {
             // Distância até cada lado do "play"; até 3 de folga é o contorno.
             let (dx, dy) = (x as f32 - 48.5, (y as f32 - 31.5).abs());
             let far = (20.5 - x as f32).max((dy * 28.0 + dx * 17.0) / 32.76);
-            rgba.extend_from_slice(match (inside, x + y < N) {
-                (false, _) => &[0, 0, 0, 0],
+            rgba.extend_from_slice(match inside {
+                false => &[0, 0, 0, 0],
                 _ if far <= 0.0 => &[0, 229, 255, 255],
                 _ if far <= 3.2 => &[12, 14, 28, 255],
-                (_, true) => &[83, 252, 24, 255],
-                _ => &[145, 70, 255, 255],
+                _ => &[83, 252, 24, 255],
             });
         }
     }

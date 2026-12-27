@@ -92,14 +92,24 @@ jobs:
           Set-Content "$app\LEIA-ME.txt" 'antigo'
           $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
           Set-Content "$menu\Kick Stream.lnk" 'antigo'
+          # Um atalho fixado na barra de tarefas, com o ícone tirado do programa.
+          $pin = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+          New-Item -ItemType Directory -Force $pin | Out-Null
+          $shell = New-Object -ComObject WScript.Shell
+          $link = $shell.CreateShortcut("$pin\Play Stream.lnk")
+          $link.TargetPath = "$app\KickStream.exe"
+          $link.Save()
           $log = "$env:RUNNER_TEMP\instalador.log"
           $p = Start-Process saida\KickStream-Setup.exe "/SILENT /SUPPRESSMSGBOXES /NORESTART /ABRIR=1 /LOG=`"$log`"" -PassThru
           $null = $p.Handle # sem isto o ExitCode vem vazio
           if (-not $p.WaitForExit(300000)) { throw 'A atualizacao nao terminou' }
           if ($p.ExitCode) { throw "A atualizacao falhou: $($p.ExitCode)" }
-          foreach ($f in 'conta.bin', 'twitch.bin', 'config.json') {
+          foreach ($f in 'conta.bin', 'config.json') {
             if (-not (Test-Path "$app\$f")) { throw "A atualizacao apagou $f" }
           }
+          if (Test-Path "$app\twitch.bin") { throw 'Sobrou o login da Twitch' }
+          if ($shell.CreateShortcut("$pin\Play Stream.lnk").IconLocation -notmatch 'play-verde\.ico') { throw 'O icone fixado nao trocou' }
+          if (Test-Path "$pin\Kick Stream.lnk") { throw 'Fixou um atalho a mais' }
           if ((Get-Content "$app\conta.bin") -ne 'teste') { throw 'A atualizacao mexeu no login' }
           if ((Get-FileHash "$app\LEIA-ME.txt").Hash -ne (Get-FileHash dist\LEIA-ME.txt).Hash) { throw 'Nao trocou os arquivos' }
           if ((Test-Path "$menu\Kick Stream.lnk") -or -not (Test-Path "$menu\Play Stream.lnk")) { throw 'Os atalhos nao trocaram de nome' }

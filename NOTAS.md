@@ -4,12 +4,8 @@ O Windows pode avisar que não reconhece o programa, porque ele não tem assinat
 
 **Novidades**
 
-- **Nome novo:** o Kick Stream agora se chama Play Stream.
-- **Lives da Twitch:** assista no mesmo programa, com chat, resolução, abas, modo teatro e volta no tempo.
-- **Duas contas juntas:** Kick e Twitch lado a lado, cada uma com a sua foto. Os canais da Kick aparecem em verde e os da Twitch em roxo.
-- **Chat da Twitch** com as configurações dela: filtros, pausa, aparência, respostas e cor do nome.
-- **Ícone novo**, metade verde e metade roxo.
+- **Só Kick de novo:** a parte da Twitch da 1.3.0 saiu, porque não ficou boa. O login dela é apagado do seu PC.
+- **Sua conta** aparece com nome e foto embaixo dos canais que você segue.
+- **Ícone novo**, verde com o play azul.
 
-O vídeo da Twitch toca no player oficial dela, com os anúncios dela.
-
-Já tem o Kick Stream instalado? É o mesmo programa. Não precisa desinstalar: clique em **Atualizar** ou instale por cima. O login e as configurações continuam.
+Já tem o Kick Stream ou o Play Stream instalado? Não precisa desinstalar: clique em **Atualizar** ou instale por cima. O login da Kick e as configurações continuam.

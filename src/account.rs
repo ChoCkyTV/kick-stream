@@ -73,35 +73,20 @@ pub fn valid(agent: &ureq::Agent, token: &str) -> bool {
             .is_ok()
 }
 
-const FILE: &str = "conta.bin";
-
-fn path(file: &str) -> PathBuf {
-    std::env::current_exe().unwrap_or_default().with_file_name(file)
+fn path() -> PathBuf {
+    std::env::current_exe().unwrap_or_default().with_file_name("conta.bin")
 }
 
 pub fn save(token: &str) -> bool {
-    write(FILE, token)
+    crypt(token.as_bytes(), true).is_some_and(|b| std::fs::write(path(), b).is_ok())
 }
 
 pub fn load() -> Option<String> {
-    read(FILE)
+    String::from_utf8(crypt(&std::fs::read(path()).ok()?, false)?).ok()
 }
 
 pub fn clear() {
-    remove(FILE);
-}
-
-/// Guarda um texto criptografado ao lado do programa.
-pub fn write(file: &str, text: &str) -> bool {
-    crypt(text.as_bytes(), true).is_some_and(|b| std::fs::write(path(file), b).is_ok())
-}
-
-pub fn read(file: &str) -> Option<String> {
-    String::from_utf8(crypt(&std::fs::read(path(file)).ok()?, false)?).ok()
-}
-
-pub fn remove(file: &str) {
-    let _ = std::fs::remove_file(path(file));
+    let _ = std::fs::remove_file(path());
 }
 
 #[repr(C)]
