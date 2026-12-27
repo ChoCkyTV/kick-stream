@@ -4,11 +4,14 @@ mod account;
 mod app;
 mod chat;
 mod config;
+mod embed;
 mod mpv;
 mod net;
 mod profile;
+mod twitch;
 mod update;
 mod voice;
+mod webprofile;
 
 use eframe::egui;
 

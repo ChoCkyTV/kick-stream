@@ -104,10 +104,9 @@ jobs:
           $null = $p.Handle # sem isto o ExitCode vem vazio
           if (-not $p.WaitForExit(300000)) { throw 'A atualizacao nao terminou' }
           if ($p.ExitCode) { throw "A atualizacao falhou: $($p.ExitCode)" }
-          foreach ($f in 'conta.bin', 'config.json') {
+          foreach ($f in 'conta.bin', 'twitch.bin', 'config.json') {
             if (-not (Test-Path "$app\$f")) { throw "A atualizacao apagou $f" }
           }
-          if (Test-Path "$app\twitch.bin") { throw 'Sobrou o login da Twitch' }
           if ($shell.CreateShortcut("$pin\Play Stream.lnk").IconLocation -notmatch 'play-verde\.ico') { throw 'O icone fixado nao trocou' }
           if (Test-Path "$pin\Kick Stream.lnk") { throw 'Fixou um atalho a mais' }
           if ((Get-Content "$app\conta.bin") -ne 'teste') { throw 'A atualizacao mexeu no login' }

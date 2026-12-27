@@ -1,0 +1,155 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>html, body, #p { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: #000 }</style>
+<div id="p"></div>
+<script src="https://player.twitch.tv/js/embed/v1.js"></script>
+<script>
+const avisa = m => window.ipc.postMessage(m);
+const PASSO = 700, passos = s => Math.round(s * 1000 / PASSO);
+let canal = "%CANAL%";
+// Um player só, do começo ao fim: cada player novo é outra entrada na live, e
+// a Twitch mostra a abertura dela de novo.
+let player = null, pronto = false, tocou = false, andou = false;
+let oculto = false, parado = false, gravacao = false, lista = "", grupos = [];
+let alvo = null, tentativas = 0, desejada = null, pedidos = 0, pediu = 0;
+let onde = -1, imovel = 0, fora = 0, somVezes = 0, mandou = 0, conta = null;
+let volume = %VOLUME%, mudo = %MUDO%;
+// Só avisa que há um anúncio; ele segue inteiro, e o player cuida dele.
+let anuncio = false;
+function marca(sim) { if (sim !== anuncio) { anuncio = sim; avisa("anuncio " + (sim ? 1 : 0)); } }
+function recomeca() { marca(false); tocou = false; andou = false; onde = -1; imovel = 0; alvo = null; pedidos = 0; pediu = 0; mandou = 0; }
+function som(v, m) { volume = v; mudo = m; somVezes = 0; acerta(); }
+// O player volta sozinho para o som e a pausa que tinha guardado.
+function acerta(ja) {
+  if (!pronto) return;
+  // Nem sempre ele responde o valor que recebeu: insistir para sempre atrapalha.
+  const certo = Math.abs(player.getVolume() - volume) < .004 && player.getMuted() === mudo;
+  if (!certo && somVezes++ < 6) { player.setMuted(mudo); player.setVolume(volume); }
+  const parar = oculto || parado;
+  // Carregando, um pedido de cada vez: repetir atrasa a live.
+  if (player.isPaused() !== parar && (ja || parar || Date.now() - mandou > 4000)) {
+    mandou = Date.now();
+    parar ? player.pause() : player.play();
+  }
+}
+// Conta em passos, não pelo relógio: com o PC suspenso ele não anda.
+function vigia() {
+  const agora = player.getCurrentTime();
+  if (oculto || parado || document.hidden || fora || alvo !== null || agora !== onde) {
+    if (agora > onde && onde > 0 && !andou) { andou = true; pedidos = 0; pediu = 0; }
+    onde = agora; imovel = 0;
+    return;
+  }
+  imovel++;
+  // Num anúncio o tempo também anda: aqui é só falta de dados de verdade.
+  if (tocou) {
+    // Já tocava e parou: acorda o mesmo player até a live voltar, sem desistir
+    // e sem pedir a live de novo.
+    if (imovel === passos(8) || imovel % passos(25) === 0) {
+      avisa("socorro");
+      if (gravacao) player.seek(agora); else player.pause();
+      player.play();
+    }
+    return;
+  }
+  // Demorar para carregar é normal: só espera. Se em um minuto a live nunca
+  // apareceu é erro, e quem decide abrir de novo é a pessoa.
+  if (imovel === passos(60)) avisa("travou");
+}
+function mostrar() { oculto = false; acerta(true); }
+function esconder() { oculto = true; acerta(true); }
+function pausar(sim) { parado = sim; acerta(true); }
+function volta(video, tempo) {
+  if (!pronto) return;
+  const mesma = gravacao;
+  recomeca();
+  // Ao trocar para a gravação o player ignora o tempo: o salto vem depois.
+  alvo = tempo; tentativas = 0; gravacao = true; parado = false;
+  if (mesma) player.seek(tempo); else player.setVideo(video, tempo);
+}
+function salta() {
+  if (!player.getDuration()) return;
+  if (Math.abs(player.getCurrentTime() - alvo) < 20 || ++tentativas > 12) alvo = null;
+  else player.seek(alvo);
+}
+function aoVivo() {
+  if (!pronto) return;
+  parado = false;
+  // Da pausa, o próprio player volta para o momento atual.
+  if (!gravacao) return acerta(true);
+  gravacao = false; recomeca();
+  player.setChannel(canal);
+}
+// Outra live no mesmo player, sem abrir outro navegador.
+function troca(novo) {
+  canal = novo; gravacao = false; parado = false; lista = ""; grupos = []; desejada = null;
+  estaFora(false); recomeca(); somVezes = 0;
+  player.setChannel(novo);
+}
+// Uma queda curta do streamer não é o fim da live.
+function estaFora(sim) {
+  clearTimeout(fora); fora = 0;
+  if (sim && !gravacao) fora = setTimeout(() => { fora = 0; avisa("offline"); }, tocou ? 20000 : 3000);
+}
+// No anúncio de abertura o atraso vem zerado; no do meio, só a duração muda.
+function naLive() {
+  const s = player.getPlaybackStats && player.getPlaybackStats();
+  return !!s && s.hlsLatencyBroadcaster > 0 && player.getDuration() === Infinity;
+}
+// Pausar ou trocar de vídeo devolve o player para o automático.
+function ajusta() {
+  const falta = desejada && grupos.includes(desejada) && player.getQuality() !== desejada && pedidos < 3;
+  if (falta && andou && (gravacao || naLive()) && Date.now() - pediu > 4000) { pedidos++; pediu = Date.now(); player.setQuality(desejada); }
+  return !falta || !pedidos;
+}
+// Trocar a resolução durante o anúncio trava o player: espera a live.
+function qualidade(i) {
+  if (!pronto || !grupos[i]) return;
+  desejada = grupos[i]; pedidos = 0; pediu = 0;
+  ajusta();
+}
+// A conta só vale num player aberto depois dela: entrar ou sair é o único
+// motivo para abrir outro.
+addEventListener("message", e => {
+  if (e.origin !== "https://player.twitch.tv" || (e.data !== "conta 1" && e.data !== "conta 0")) return;
+  const mudou = conta !== null && conta !== e.data;
+  conta = e.data;
+  avisa(conta);
+  if (mudou && !gravacao) cria();
+});
+function cria() {
+  avisa("criou");
+  pronto = false; recomeca(); estaFora(false);
+  document.getElementById("p").replaceChildren();
+  const este = player = new Twitch.Player("p", {
+    channel: canal, width: "100%", height: "100%", parent: ["kick.localhost"],
+    autoplay: true, muted: mudo, allowfullscreen: false, controls: false,
+  });
+  // O player trocado ainda pode avisar alguma coisa: só vale o atual.
+  const ouve = (nome, f) => este.addEventListener(nome, () => { if (este === player) f(); });
+  ouve(Twitch.Player.READY, () => { pronto = true; somVezes = 0; imovel = 0; avisa("pronto"); });
+  ouve(Twitch.Player.PLAYING, () => { tocou = true; imovel = 0; estaFora(false); acerta(); avisa("tocando"); });
+  ouve(Twitch.Player.PAUSE, () => avisa("pausado"));
+  ouve(Twitch.Player.ONLINE, () => estaFora(false));
+  ouve(Twitch.Player.OFFLINE, () => estaFora(true));
+  ouve(Twitch.Player.ENDED, () => { if (gravacao) avisa("fim"); });
+}
+if (window.Twitch) {
+  cria();
+  let espera = 0;
+  setInterval(() => {
+    if (!pronto) { if (!document.hidden && !oculto && ++espera === passos(60)) avisa("travou"); return; }
+    espera = 0;
+    acerta();
+    // Na live a duração é infinita; num anúncio ela vira zero.
+    if (tocou && !gravacao && !player.isPaused()) marca(player.getDuration() !== Infinity);
+    vigia();
+    if (gravacao && alvo !== null) salta();
+    else if (gravacao) avisa("tempo " + player.getCurrentTime());
+    const q = player.getQualities() || [];
+    grupos = q.map(x => x.group);
+    const agora = "qualidades " + grupos.indexOf(player.getQuality()) + "|" + q.map(x => x.name).join("|");
+    if (q.length && ajusta() && agora !== lista) { lista = agora; avisa(agora); }
+  }, PASSO);
+} else avisa("falhou");
+</script>

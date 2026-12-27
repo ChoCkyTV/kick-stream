@@ -73,20 +73,41 @@ pub fn valid(agent: &ureq::Agent, token: &str) -> bool {
             .is_ok()
 }
 
-fn path() -> PathBuf {
-    std::env::current_exe().unwrap_or_default().with_file_name("conta.bin")
+const FILE: &str = "conta.bin";
+
+fn path(file: &str) -> PathBuf {
+    std::env::current_exe().unwrap_or_default().with_file_name(file)
 }
 
 pub fn save(token: &str) -> bool {
-    crypt(token.as_bytes(), true).is_some_and(|b| std::fs::write(path(), b).is_ok())
+    write(FILE, token)
 }
 
 pub fn load() -> Option<String> {
-    String::from_utf8(crypt(&std::fs::read(path()).ok()?, false)?).ok()
+    read(FILE)
 }
 
 pub fn clear() {
-    let _ = std::fs::remove_file(path());
+    remove(FILE);
+}
+
+/// Guarda um texto criptografado ao lado do programa.
+pub fn write(file: &str, text: &str) -> bool {
+    crypt(text.as_bytes(), true).is_some_and(|b| std::fs::write(path(file), b).is_ok())
+}
+
+/// Igual, mas uma queda no meio não perde o que já estava guardado.
+pub fn write_safe(file: &str, text: &str) -> bool {
+    let temp = format!("{file}.tmp");
+    write(&temp, text) && std::fs::rename(path(&temp), path(file)).is_ok()
+}
+
+pub fn read(file: &str) -> Option<String> {
+    String::from_utf8(crypt(&std::fs::read(path(file)).ok()?, false)?).ok()
+}
+
+pub fn remove(file: &str) {
+    let _ = std::fs::remove_file(path(file));
 }
 
 #[repr(C)]

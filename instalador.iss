@@ -45,9 +45,6 @@ Source: "dist\*"; DestDir: "{app}"; Excludes: "conta.bin,twitch.bin,twitch-playe
 Source: "icone.ico"; DestDir: "{app}"; DestName: "play-verde.ico"; Flags: ignoreversion
 
 [InstallDelete]
-; Restos da Twitch, que só existiu na 1.3.0.
-Type: files; Name: "{app}\twitch.bin"
-Type: filesandordirs; Name: "{app}\twitch-player"
 ; Atalhos com o nome antigo.
 Type: files; Name: "{autoprograms}\Kick Stream.lnk"
 Type: files; Name: "{autodesktop}\Kick Stream.lnk"
