@@ -5,6 +5,7 @@ Um programa leve para Windows, feito em Rust, só para assistir às lives da [Ki
 - Seus canais seguidos do lado, com quem está ao vivo primeiro
 - Live com o chat do lado, modo teatro e tela cheia
 - Chat para ler e escrever, com emotes, respostas e envio de emote com um clique
+- Configurações de chat como no site: distintivos, cor do nome, aparência, usuários mutados e chat em janela separada
 - Microfone que digita o que você fala, tudo no seu PC
 - Voltar a live para ver o que já passou
 - Várias lives em abas

@@ -1,4 +1,5 @@
 mod chat_panel;
+mod chat_settings;
 mod opening;
 mod rewind;
 mod tabs;
@@ -30,7 +31,6 @@ const TEXT: Color32 = Color32::from_rgb(236, 240, 237);
 const DIM: Color32 = Color32::from_rgb(140, 150, 144);
 
 const SIDEBAR: f32 = 250.0;
-const CHAT: f32 = 340.0;
 const REFRESH: Duration = Duration::from_secs(60);
 /// Idade em que a prévia de uma live na tela é renovada.
 const THUMB_AGE: Duration = Duration::from_secs(55);
@@ -101,6 +101,11 @@ pub struct App {
     live_first: bool,
     refreshes: u32,
     updater: updater::Updater,
+    /// Seção aberta das configurações do chat.
+    settings: Option<chat_settings::Section>,
+    profile: chat_settings::Profile,
+    /// O chat está numa janela só dele.
+    popout: bool,
     login: Option<Child>,
     account_note: String,
     #[cfg(feature = "ui-test")]
@@ -147,6 +152,9 @@ impl App {
             live_first: false,
             refreshes: 0,
             updater: updater::Updater::default(),
+            settings: None,
+            profile: Default::default(),
+            popout: false,
             login: None,
             account_note: String::new(),
             #[cfg(feature = "ui-test")]
@@ -164,6 +172,7 @@ impl App {
             cfg,
         };
         app.net.token = account::load();
+        app.session_changed();
         for slug in app.cfg.channels.clone() {
             app.net.profile(&slug);
         }
@@ -276,6 +285,7 @@ impl App {
             }
             self.login = None;
             self.net.token = token;
+            self.session_changed();
             self.refreshes = 0;
             self.refresh();
         } else {
@@ -286,6 +296,7 @@ impl App {
     fn logout(&mut self) {
         account::clear();
         self.net.token = None;
+        self.session_changed();
         self.followed.clear();
         self.refresh();
     }
@@ -357,10 +368,43 @@ impl App {
     }
 
     fn chat_visible(&self, ctx: &egui::Context) -> bool {
-        self.chat.is_some() && (self.chat_fullscreen || !is_fullscreen(ctx))
+        !self.popout && self.chat.is_some() && (self.chat_fullscreen || !is_fullscreen(ctx))
+    }
+
+    /// O chat numa janela separada, que acompanha a live aberta.
+    fn chat_window(&mut self, ctx: &egui::Context) {
+        let title = match &self.chat {
+            Some(c) => format!("Chat de {} – Kick Stream", self.name(&c.slug)),
+            None => "Chat – Kick Stream".into(),
+        };
+        static ICON: std::sync::OnceLock<std::sync::Arc<egui::IconData>> = std::sync::OnceLock::new();
+        let window = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([self.cfg.chat_width, 640.0])
+            .with_min_inner_size([280.0, 360.0])
+            .with_icon(ICON.get_or_init(|| crate::icon().into()).clone());
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("chat separado"), window, |ui, _| {
+            if ui.input(|i| i.viewport().close_requested()) {
+                self.popout = false;
+                self.settings = None;
+            }
+            let frame = Frame::new().fill(chat_panel::BG).inner_margin(Margin::symmetric(6, 10));
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                if self.chat.is_some() {
+                    self.chat_panel(ui);
+                } else {
+                    ui.centered_and_justified(|ui| ui.label(RichText::new("Abra uma live para ver o chat aqui").color(DIM)));
+                }
+            });
+        });
     }
 
     fn toggle_chat(&mut self, fullscreen: bool) {
+        // Primeiro ele volta da janela separada.
+        if std::mem::take(&mut self.popout) {
+            self.chat_fullscreen = fullscreen;
+            return;
+        }
         if fullscreen {
             self.chat_fullscreen = !self.chat_fullscreen;
             if !self.chat_fullscreen {
@@ -518,7 +562,15 @@ impl App {
                     self.hits = Some(hits);
                 }
             }
-            Msg::Chat { slug, event } => {
+            Msg::Identity { .. } | Msg::IdentitySaved { .. } | Msg::Muted { .. } | Msg::MuteDone { .. } => {
+                self.profile_message(msg)
+            }
+            Msg::Chat { slug, mut event } => {
+                match &mut event {
+                    crate::chat::Event::Line(l) if self.profile.is_muted(l.user_id) => return,
+                    crate::chat::Event::History(lines) => lines.retain(|l| !self.profile.is_muted(l.user_id)),
+                    _ => {}
+                }
                 if let Some(chat) = self.chat.as_mut().filter(|c| c.slug == slug) {
                     chat.apply(event);
                 }
@@ -1167,6 +1219,7 @@ impl eframe::App for App {
         self.receive(ctx);
         self.poll_login(ctx);
         self.remember_window(ctx);
+        self.save_profile(ctx, false);
         for i in 0..self.tabs.len() {
             self.in_tab(i, |app| app.tick(ctx));
         }
@@ -1178,7 +1231,7 @@ impl eframe::App for App {
         // O microfone nunca fica ligado sem o botão dele à vista.
         if let Some(v) = &self.voice {
             let here = self.chat.as_ref().is_some_and(|c| c.slug == v.slug);
-            let shown = here && self.net.token.is_some() && self.chat_visible(ctx);
+            let shown = here && self.net.token.is_some() && (self.popout || self.chat_visible(ctx));
             if !shown && !v.thinking() {
                 self.voice = None;
             }
@@ -1238,7 +1291,7 @@ impl eframe::App for App {
         if watching && self.chat_visible(ui.ctx()) {
             let opacity = self.chat_opacity(ui.ctx());
             egui::Panel::right("chat")
-                .exact_size(CHAT)
+                .exact_size(self.cfg.chat_width)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(chat_panel::BG).inner_margin(Margin::symmetric(6, 10)))
@@ -1256,6 +1309,9 @@ impl eframe::App for App {
             if watching { self.player(ui) } else { self.home(ui) }
         });
         self.grow(ui.ctx(), window);
+        if self.popout {
+            self.chat_window(ui.ctx());
+        }
     }
 
     #[cfg(feature = "ui-test")]

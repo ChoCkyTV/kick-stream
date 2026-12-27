@@ -6,6 +6,7 @@ mod chat;
 mod config;
 mod mpv;
 mod net;
+mod profile;
 mod update;
 mod voice;
 

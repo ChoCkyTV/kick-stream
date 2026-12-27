@@ -4,7 +4,11 @@ O Windows pode avisar que não reconhece o programa, porque ele não tem assinat
 
 **Novidades**
 
-- O chat não treme mais quando o mouse passa numa mensagem e aparece o "Responder".
-- Botão **Atualizar** na lateral quando sai versão nova: ele baixa, instala por cima e abre o programa de novo.
+- Configurações de Chat como no site da Kick, na engrenagem do chat:
+  - **Identidade:** escolha seus distintivos e a cor do seu nome.
+  - **Aparência do Chat:** letra, largura, espaçamento, hora das mensagens, rolagem suave, emotes rápidos e ilha de atividade.
+  - **Usuários Mutados:** clique no nome de alguém no chat para mutar; na lista, desmute.
+  - **Pop-out do Chat:** o chat numa janela separada.
+- Avisos de inscrições, presentes e hosts em cima do chat.
 
 Já tem o Kick Stream instalado? Não precisa desinstalar: instale por cima. O login e as configurações continuam.

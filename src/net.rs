@@ -74,6 +74,12 @@ pub enum Msg {
     Release(crate::update::Release),
     /// O instalador dela, já baixado e conferido.
     Installer(Result<std::path::PathBuf, String>),
+    Identity { channel: u64, result: Result<crate::profile::Identity, String> },
+    IdentitySaved { channel: u64, result: Result<(), String> },
+    /// Usuários mutados da conta.
+    Muted { token: String, result: Result<crate::profile::Muted, String> },
+    /// Resposta a um pedido de mutar (`on`) ou desmutar.
+    MuteDone { user: u64, name: String, on: bool, result: Result<(), String> },
     /// Texto ditado no microfone.
     Voice { slug: String, result: Result<String, String> },
     /// `quick` = veio de um clique nos emotes recentes, não do campo de texto.
@@ -278,6 +284,30 @@ impl Net {
         crate::voice::Voice::start(slug, self.ctx.clone(), move |result| {
             let _ = tx.send(Msg::Voice { slug: to, result });
         })
+    }
+
+    pub fn identity(&self, channel: u64) {
+        let Some(token) = self.token.clone() else { return };
+        self.queue(move |a| Some(Msg::Identity { channel, result: crate::profile::load(a, &token, channel) }));
+    }
+
+    pub fn save_identity(&self, changes: crate::profile::Changes) {
+        let Some(token) = self.token.clone() else { return };
+        let channel = changes.channel;
+        self.queue(move |a| Some(Msg::IdentitySaved { channel, result: crate::profile::save(a, &token, changes) }));
+    }
+
+    pub fn muted(&self) {
+        let Some(token) = self.token.clone() else { return };
+        self.queue(move |a| Some(Msg::Muted { result: crate::profile::muted(a, &token), token }));
+    }
+
+    pub fn mute(&self, user: u64, name: String, on: bool) {
+        let Some(token) = self.token.clone() else { return };
+        self.queue(move |a| {
+            let result = crate::profile::mute(a, &token, user, on);
+            Some(Msg::MuteDone { user, name, on, result })
+        });
     }
 
     pub fn check_update(&self, starting: bool) {
@@ -517,7 +547,7 @@ fn recorded(m3u8: &str) -> Option<f64> {
     m3u8.lines().find_map(|l| l.strip_prefix("#EXT-X-TWITCH-TOTAL-SECS:"))?.trim().parse().ok()
 }
 
-fn get_auth(a: &ureq::Agent, url: &str, token: &str) -> Result<Value, ureq::Error> {
+pub fn get_auth(a: &ureq::Agent, url: &str, token: &str) -> Result<Value, ureq::Error> {
     let body = a
         .get(url)
         .header("Accept", "application/json")

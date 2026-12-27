@@ -28,7 +28,9 @@ O microfone digita o que você fala. Ele para sozinho quando você fica quieto,
 ou com outro clique. Confira o texto e aperte Enter para enviar. Tudo é feito
 neste PC, pela pasta voz: o som não é gravado nem enviado para ninguém.
 Passe o mouse numa mensagem para responder. Rolar para cima pausa o chat.
-Na engrenagem dá para mudar o tamanho da fonte.
+Clique no nome de alguém para responder ou mutar a pessoa só para você.
+Na engrenagem ficam as Configurações de Chat: seus distintivos e a cor do seu
+nome, a aparência do chat, os usuários mutados e o chat em janela separada.
 
 ATUALIZAR
 Quando sai versão nova, aparece um botão "Atualizar" embaixo dos seus canais.

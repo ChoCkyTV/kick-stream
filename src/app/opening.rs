@@ -68,7 +68,7 @@ impl App {
         }
         let around = area;
         if self.chat_visible(ctx) {
-            area.max.x -= super::CHAT;
+            area.max.x -= self.cfg.chat_width;
         }
         let to = fit(area);
         let t = eased(o.start, GROW);

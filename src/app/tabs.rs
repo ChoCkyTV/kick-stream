@@ -72,6 +72,11 @@ impl App {
         self.sync_chat();
     }
 
+    /// Os chats de todas as abas.
+    pub(super) fn chats(&mut self) -> impl Iterator<Item = &mut Chat> {
+        self.tabs.iter_mut().filter_map(|t| t.chat.as_mut()).chain(self.chat.as_mut())
+    }
+
     pub(super) fn tab_player(&self, i: usize) -> Option<&Player> {
         if i == self.active { self.player.as_ref() } else { self.tabs[i].player.as_ref() }
     }

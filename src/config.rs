@@ -16,6 +16,15 @@ pub struct Config {
     pub theater: bool,
     /// Tamanho da letra do chat.
     pub chat_size: f32,
+    pub chat_width: f32,
+    /// Espaço em cima e embaixo de cada mensagem.
+    pub chat_spacing: f32,
+    pub chat_times: bool,
+    /// Com o mouse no chat, as mensagens entram mais devagar.
+    pub chat_slow: bool,
+    pub quick_emotes: bool,
+    /// Avisos de inscrições, presentes e hosts em cima do chat.
+    pub activity: bool,
     /// Emotes já enviados, do mais novo ao mais antigo (só os números).
     pub recent_emotes: Vec<String>,
     pub maximized: bool,
@@ -41,13 +50,23 @@ impl Config {
         let side = |i: usize, default: f64, min: f64| {
             v["window"][i].as_f64().unwrap_or(default).clamp(min, 10_000.0) as f32
         };
+        let on = |key: &str, default: bool| v[key].as_bool().unwrap_or(default);
+        let number = |key: &str, default: f64, min: f64, max: f64| {
+            v[key].as_f64().unwrap_or(default).clamp(min, max) as f32
+        };
         Self {
             channels: channels.unwrap_or_default(),
             volume: v["volume"].as_f64().unwrap_or(80.0).clamp(0.0, 100.0) as f32,
             max_height: v["max_height"].as_u64().unwrap_or(0) as u32,
             chat: v["chat"].as_bool().unwrap_or(true),
             theater: v["theater"].as_bool().unwrap_or(false),
-            chat_size: v["chat_size"].as_f64().unwrap_or(14.0).clamp(10.0, 26.0) as f32,
+            chat_size: number("chat_size", 14.0, 10.0, 26.0),
+            chat_width: number("chat_width", 340.0, 280.0, 420.0),
+            chat_spacing: number("chat_spacing", 4.0, 4.0, 12.0),
+            chat_times: on("chat_times", false),
+            chat_slow: on("chat_slow", true),
+            quick_emotes: on("quick_emotes", true),
+            activity: on("activity", true),
             recent_emotes: recent.map(str::to_owned).collect(),
             maximized: v["maximized"].as_bool().unwrap_or(true),
             window: [side(0, 1280.0, 560.0), side(1, 720.0, 320.0)],
@@ -76,6 +95,12 @@ impl Config {
             "chat": self.chat,
             "theater": self.theater,
             "chat_size": self.chat_size,
+            "chat_width": self.chat_width,
+            "chat_spacing": self.chat_spacing,
+            "chat_times": self.chat_times,
+            "chat_slow": self.chat_slow,
+            "quick_emotes": self.quick_emotes,
+            "activity": self.activity,
             "recent_emotes": self.recent_emotes,
             "maximized": self.maximized,
             "window": self.window.map(f32::round),
