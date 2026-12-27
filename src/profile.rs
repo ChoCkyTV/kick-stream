@@ -93,6 +93,21 @@ fn friendly(e: ureq::Error) -> String {
     }
 }
 
+/// Nome e foto da conta conectada.
+pub fn me(a: &ureq::Agent, token: &str) -> Option<(String, String)> {
+    let v = get_auth(a, &format!("{}/v1/user", base()), token).ok()?;
+    let v = if v["username"].is_string() { &v } else { &v["data"] };
+    let name = v["username"].as_str()?.to_owned();
+    let photo = ["profilepic", "profile_pic", "profile_picture"].iter().find_map(|k| v[*k].as_str());
+    let photo = photo.filter(|p| p.starts_with("https://")).map(str::to_owned).or_else(|| {
+        // O endereço do canal é o nome em minúsculas, com traço no lugar de `_`.
+        let slug = crate::config::parse_slug(&name.replace('_', "-"))?;
+        let v = get_auth(a, &format!("{}/v2/channels/{slug}", base()), token).ok()?;
+        Some(v["user"]["profile_pic"].as_str()?.to_owned())
+    });
+    Some((name, photo.unwrap_or_default()))
+}
+
 pub fn load(a: &ureq::Agent, token: &str, channel: u64) -> Result<Identity, String> {
     const BAD: &str = "Não consegui carregar a sua identidade";
     let me = get_auth(a, &format!("{}/v1/user", base()), token).map_err(friendly)?;

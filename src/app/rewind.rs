@@ -1,6 +1,6 @@
-//! Voltar no tempo: a gravação que a Kick faz da própria live, com uma barra
+//! Voltar no tempo: a gravação que o site faz da própria live, com uma barra
 //! embaixo do vídeo para escolher o ponto.
-use super::{App, GREEN, Player, Status};
+use super::{App, Paint, Player, Status};
 use crate::net::{self, Dvr};
 use eframe::egui::{Align2, Color32, CursorIcon, FontId, Rect, Sense, Ui, pos2, vec2};
 use std::time::Instant;
@@ -42,6 +42,12 @@ impl Player {
     }
 }
 
+impl Rewind {
+    pub(super) fn at(t: f64) -> Self {
+        Self { from: t, pos: t, length: 0.0 }
+    }
+}
+
 impl App {
     pub(super) fn rewind_to(&mut self, t: f64) {
         let Some(p) = &mut self.player else { return };
@@ -78,13 +84,17 @@ impl App {
     pub(super) fn load_recording(&mut self, t: f64) {
         let Some(p) = &mut self.player else { return };
         let Some(d) = &p.dvr else { return };
+        if crate::twitch::login(&p.slug).is_some() {
+            self.twitch_rewind(t);
+            return;
+        }
         let Some(i) = net::pick(&d.variants, self.cfg.max_height) else { return };
         self.mpv.set("pause", "no");
         self.mpv.load_at(&d.variants[i].url, t);
         p.paused_at = None;
         p.retry_at = None;
         p.status = Status::Loading;
-        p.rewind = Some(Rewind { from: t, pos: t, length: 0.0 });
+        p.rewind = Some(Rewind::at(t));
     }
 
     /// O vídeo começou, ou voltou depois de um salto.
@@ -126,10 +136,12 @@ impl App {
         }
     }
 
-    /// Barra do tempo da live, na borda de cima dos controles.
-    pub(super) fn seek_bar(&mut self, ui: &mut Ui, bar: Rect) {
+    /// Barra do tempo da live, na borda de cima dos controles. Com `below`, o
+    /// tempo apontado aparece embaixo dela, e não em cima do vídeo.
+    pub(super) fn seek_bar(&mut self, ui: &mut Ui, bar: Rect, below: bool) {
         let Some(p) = &self.player else { return };
         let Some(d) = &p.dvr else { return };
+        let accent = Paint::of(&p.slug).line;
         let total = d.total().max(1.0);
         let line = Rect::from_min_max(
             pos2(bar.left() + 16.0, bar.top() - 2.0), pos2(bar.right() - 16.0, bar.top() + 2.0),
@@ -146,8 +158,8 @@ impl App {
         let x = line.left() + line.width() * at as f32;
         let painter = ui.painter();
         painter.rect_filled(line, 3.0, Color32::from_white_alpha(70));
-        painter.rect_filled(line.with_max_x(x), 3.0, GREEN);
-        painter.circle_filled(pos2(x, line.center().y), if active { 7.0 } else { 5.0 }, GREEN);
+        painter.rect_filled(line.with_max_x(x), 3.0, accent);
+        painter.circle_filled(pos2(x, line.center().y), if active { 7.0 } else { 5.0 }, accent);
         if let (true, Some(aim)) = (active, aim) {
             let left = total * (1.0 - aim);
             let text = if left < EDGE { "Ao vivo".into() } else { format!("-{}", clock(left)) };
@@ -155,8 +167,8 @@ impl App {
             let half = g.size().x / 2.0 + 8.0;
             let x = (line.left() + line.width() * aim as f32)
                 .clamp(bar.left() + half + 4.0, (bar.right() - half - 4.0).max(bar.left() + half + 4.0));
-            let back = Rect::from_center_size(pos2(x, line.top() - 22.0), g.size() + vec2(16.0, 8.0));
-            painter.rect_filled(back, 6.0, Color32::from_black_alpha(210));
+            let back = Rect::from_center_size(pos2(x, if below { line.bottom() + 22.0 } else { line.top() - 22.0 }), g.size() + vec2(16.0, 8.0));
+            painter.rect_filled(back, 6.0, Color32::from_black_alpha(if below { 255 } else { 210 }));
             painter.galley(Align2::CENTER_CENTER.anchor_size(back.center(), g.size()).min, g, Color32::WHITE);
         }
         if let (true, Some(aim)) = (r.clicked() || r.drag_stopped(), aim) {

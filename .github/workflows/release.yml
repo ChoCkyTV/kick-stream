@@ -88,18 +88,21 @@ jobs:
       - name: Testar a atualização
         run: |
           $app = "$env:LOCALAPPDATA\Programs\Kick Stream"
-          Set-Content "$app\conta.bin", "$app\config.json" 'teste'
+          Set-Content "$app\conta.bin", "$app\twitch.bin", "$app\config.json" 'teste'
           Set-Content "$app\LEIA-ME.txt" 'antigo'
+          $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          Set-Content "$menu\Kick Stream.lnk" 'antigo'
           $log = "$env:RUNNER_TEMP\instalador.log"
           $p = Start-Process saida\KickStream-Setup.exe "/SILENT /SUPPRESSMSGBOXES /NORESTART /ABRIR=1 /LOG=`"$log`"" -PassThru
           $null = $p.Handle # sem isto o ExitCode vem vazio
           if (-not $p.WaitForExit(300000)) { throw 'A atualizacao nao terminou' }
           if ($p.ExitCode) { throw "A atualizacao falhou: $($p.ExitCode)" }
-          foreach ($f in 'conta.bin', 'config.json') {
+          foreach ($f in 'conta.bin', 'twitch.bin', 'config.json') {
             if (-not (Test-Path "$app\$f")) { throw "A atualizacao apagou $f" }
           }
           if ((Get-Content "$app\conta.bin") -ne 'teste') { throw 'A atualizacao mexeu no login' }
           if ((Get-FileHash "$app\LEIA-ME.txt").Hash -ne (Get-FileHash dist\LEIA-ME.txt).Hash) { throw 'Nao trocou os arquivos' }
+          if ((Test-Path "$menu\Kick Stream.lnk") -or -not (Test-Path "$menu\Play Stream.lnk")) { throw 'Os atalhos nao trocaram de nome' }
           if (-not (Select-String -Path $log -SimpleMatch -CaseSensitive 'Filename: ' | Where-Object { $_.Line -match 'KickStream\.exe' })) {
             throw 'O programa nao foi aberto no fim'
           }
@@ -108,5 +111,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$env:VERSAO" saida\KickStream-Setup.exe --target $env:GITHUB_SHA --title "Kick Stream $env:VERSAO" --notes-file NOTAS.md
+          gh release create "v$env:VERSAO" saida\KickStream-Setup.exe --target $env:GITHUB_SHA --title "Play Stream $env:VERSAO" --notes-file NOTAS.md
           if ($LASTEXITCODE) { exit 1 }

@@ -6,9 +6,12 @@
 
 [Setup]
 AppId={{6B0C5B62-0B7B-4B7E-9C0B-4F3C1A5D7E21}
-AppName=Kick Stream
+; O programa se chamava Kick Stream: AppId, pasta, KickStream.exe e o nome do
+; instalador ficam como eram, para as versões antigas acharem a atualização e
+; os logins continuarem.
+AppName=Play Stream
 AppVersion={#Versao}
-AppPublisher=Kick Stream
+AppPublisher=Play Stream
 ; Sem administrador: o app guarda o login e as configurações na própria pasta.
 PrivilegesRequired=lowest
 DefaultDirName={localappdata}\Programs\Kick Stream
@@ -33,19 +36,26 @@ Name: "pt"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "atalho"; Description: "Criar um atalho na área de trabalho"
 
 [Files]
-Source: "dist\*"; DestDir: "{app}"; Excludes: "conta.bin,config.json,*.old,*.tmp"; Flags: recursesubdirs ignoreversion
+Source: "dist\*"; DestDir: "{app}"; Excludes: "conta.bin,twitch.bin,twitch-player\*,config.json,*.old,*.tmp"; Flags: recursesubdirs ignoreversion
+
+[InstallDelete]
+; Atalhos com o nome antigo.
+Type: files; Name: "{autoprograms}\Kick Stream.lnk"
+Type: files; Name: "{autodesktop}\Kick Stream.lnk"
 
 [Icons]
-Name: "{autoprograms}\Kick Stream"; Filename: "{app}\KickStream.exe"
-Name: "{autodesktop}\Kick Stream"; Filename: "{app}\KickStream.exe"; Tasks: atalho
+Name: "{autoprograms}\Play Stream"; Filename: "{app}\KickStream.exe"
+Name: "{autodesktop}\Play Stream"; Filename: "{app}\KickStream.exe"; Tasks: atalho
 
 [Run]
-Filename: "{app}\KickStream.exe"; Description: "Abrir o Kick Stream"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\KickStream.exe"; Description: "Abrir o Play Stream"; Flags: nowait postinstall skipifsilent
 ; Quando é o próprio programa que se atualiza, ele abre de novo sozinho.
 Filename: "{app}\KickStream.exe"; Flags: nowait; Check: AbrirNoFim
 
 [UninstallDelete]
 Type: files; Name: "{app}\conta.bin"
+Type: files; Name: "{app}\twitch.bin"
+Type: filesandordirs; Name: "{app}\twitch-player"
 Type: files; Name: "{app}\config.json"
 Type: files; Name: "{app}\*.old"
 

@@ -171,7 +171,7 @@ impl Mpv {
                 ("osd-level", "0"),
                 ("sid", "no"),
                 ("user-agent", crate::account::USER_AGENT),
-                ("audio-client-name", "Kick Stream"),
+                ("audio-client-name", "Play Stream"),
                 ("network-timeout", "15"),
                 // Live não precisa de cache grande nem de voltar no tempo.
                 ("demuxer-max-bytes", "48MiB"),

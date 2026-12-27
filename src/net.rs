@@ -1,10 +1,11 @@
-//! Acesso à Kick em threads de fundo; os resultados voltam por canal.
+//! Acesso à Kick e à Twitch em threads de fundo; os resultados voltam por canal.
 use crate::app::Reply;
 use crate::chat::EmoteInfo;
+use crate::twitch;
 use eframe::egui::{self, ColorImage};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -58,13 +59,22 @@ pub enum Msg {
     FollowedPage { token: String, list: Vec<Followed> },
     /// `full` = a lista inteira; senão, só até acabarem os ao vivo.
     Followed { token: String, full: bool, list: Result<Vec<Followed>, FollowError> },
+    /// Canais seguidos na Twitch pela conta `id`.
+    TwitchFollowed { id: String, full: bool, list: Result<Vec<Followed>, FollowError> },
+    /// Página e código para autorizar o login da Twitch.
+    TwitchCode { url: String, code: String },
+    /// `None` = cancelado.
+    TwitchLogin(Result<Option<crate::twitch::Account>, String>),
+    TwitchColor(Result<String, String>),
+    /// Nome e foto da conta da Kick.
+    Me { token: String, name: String, avatar: String },
     Profile { slug: String, name: String, avatar: String },
     Live { slug: String, live: Result<Option<Live>, String> },
     /// `None` = canal offline.
     Play { generation: u64, result: Result<Option<(Live, Vec<Variant>)>, String> },
     /// Só chega quando a live tem gravação.
     Dvr { generation: u64, dvr: Dvr },
-    Search { query: String, hits: Result<Vec<Hit>, String> },
+    Search { query: String, twitch: bool, hits: Result<Vec<Hit>, String> },
     Chat { slug: String, event: crate::chat::Event },
     Image { key: String, image: ColorImage },
     /// Emote ou selo: quadros empilhados e quando cada um termina.
@@ -119,6 +129,7 @@ pub struct Net {
     pub rx: Receiver<Msg>,
     /// Sessão da conta; só é enviada para a API da kick.com.
     pub token: Option<String>,
+    pub twitch: Option<crate::twitch::Account>,
     ctx: egui::Context,
 }
 
@@ -138,7 +149,7 @@ impl Net {
                 }
             });
         }
-        Self { agent, jobs, tx, rx, token: None, ctx }
+        Self { agent, jobs, tx, rx, token: None, twitch: None, ctx }
     }
 
     fn queue(&self, job: impl FnOnce(&ureq::Agent) -> Option<Msg> + Send + 'static) {
@@ -150,8 +161,12 @@ impl Net {
     }
 
     pub fn profile(&self, slug: &str) {
-        let slug = slug.to_owned();
+        let (slug, me) = (slug.to_owned(), self.twitch.clone());
         self.queue(move |a| {
+            if let Some(login) = twitch::login(&slug) {
+                let (name, avatar) = me?.profile(a, login)?;
+                return Some(Msg::Profile { slug, name, avatar });
+            }
             let v = get_json(a, &format!("https://kick.com/api/v2/channels/{slug}")).ok()?;
             Some(Msg::Profile {
                 name: text(&v["user"]["username"]),
@@ -162,9 +177,13 @@ impl Net {
     }
 
     pub fn live(&self, slug: &str) {
-        let (slug, token) = (slug.to_owned(), self.token.clone());
+        let (slug, token, me) = (slug.to_owned(), self.token.clone(), self.twitch.clone());
         self.queue(move |a| {
-            Some(Msg::Live { live: fetch_live(a, &slug, token.as_deref()), slug })
+            let live = match twitch::login(&slug) {
+                Some(login) => me.ok_or_else(|| NO_TWITCH.to_owned()).and_then(|me| me.live(a, login)),
+                None => fetch_live(a, &slug, token.as_deref()),
+            };
+            Some(Msg::Live { slug, live })
         });
     }
 
@@ -207,12 +226,28 @@ impl Net {
         });
     }
 
+    /// Procura a gravação de uma live da Twitch, para voltar no tempo.
+    pub fn twitch_recording(&self, slug: &str, generation: u64) {
+        let (Some(me), Some(login)) = (self.twitch.clone(), twitch::login(slug)) else { return };
+        let login = login.to_owned();
+        self.queue(move |a| {
+            let (id, length) = me.recording(a, &login)?;
+            let variants = vec![Variant { name: String::new(), url: id, height: 0 }];
+            Some(Msg::Dvr { generation, dvr: Dvr { variants, length, at: std::time::Instant::now() } })
+        });
+    }
+
     pub fn chat(&self, slug: &str) -> crate::chat::Chat {
-        crate::chat::Chat::open(slug, self.agent.clone(), self.tx.clone(), self.ctx.clone())
+        crate::chat::Chat::open(slug, self.twitch.clone(), self.agent.clone(), self.tx.clone(), self.ctx.clone())
     }
 
     pub fn search(&self, query: &str) {
         let query = query.to_owned();
+        let (same, me) = (query.clone(), self.twitch.clone());
+        self.queue(move |a| {
+            let hits = me.ok_or_else(|| NO_TWITCH.to_owned()).and_then(|me| me.search(a, &same));
+            Some(Msg::Search { query: same, twitch: true, hits })
+        });
         self.queue(move |a| {
             let hits = a
                 .get("https://kick.com/api/search")
@@ -233,7 +268,7 @@ impl Net {
                         .take(12)
                         .collect()
                 });
-            Some(Msg::Search { query, hits })
+            Some(Msg::Search { query, twitch: false, hits })
         });
     }
 
@@ -268,6 +303,15 @@ impl Net {
 
     pub fn emotes(&self, slug: &str) {
         let (slug, token) = (slug.to_owned(), self.token.clone());
+        if twitch::login(&slug).is_some() {
+            // Sem a conta não há campo de mensagem, nem quais emotes mostrar.
+            let Some(me) = self.twitch.clone() else { return };
+            self.queue(move |a| {
+                let sets = me.emotes(a, twitch::login(&slug)?).ok()?;
+                Some(Msg::Emotes { slug, sets })
+            });
+            return;
+        }
         self.queue(move |a| {
             let url = format!("https://kick.com/emotes/{slug}");
             // Com a conta vêm também os emotes dos canais em que se é inscrito.
@@ -284,6 +328,58 @@ impl Net {
         crate::voice::Voice::start(slug, self.ctx.clone(), move |result| {
             let _ = tx.send(Msg::Voice { slug: to, result });
         })
+    }
+
+    /// A conta do site desse canal está conectada?
+    pub fn logged(&self, slug: &str) -> bool {
+        if twitch::login(slug).is_some() { self.twitch.is_some() } else { self.token.is_some() }
+    }
+
+    /// Nome e foto da conta da Kick.
+    pub fn me(&self) {
+        let Some(token) = self.token.clone() else { return };
+        self.queue(move |a| {
+            let (name, avatar) = crate::profile::me(a, &token)?;
+            Some(Msg::Me { token, name, avatar })
+        });
+    }
+
+    pub fn twitch_followed(&self, full: bool) {
+        let Some(me) = self.twitch.clone() else { return };
+        self.queue(move |a| Some(Msg::TwitchFollowed { full, list: me.followed(a, full), id: me.id.clone() }));
+    }
+
+    /// Fora da fila, porque espera a pessoa. O sinal devolvido cancela.
+    pub fn twitch_login(&self) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop, agent, tx, ctx) = (cancel.clone(), self.agent.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let result = twitch::sign_in(&agent, &stop, |url, code| {
+                let _ = tx.send(Msg::TwitchCode { url, code });
+                ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::TwitchLogin(result.map(|s| s.map(Arc::new))));
+            ctx.request_repaint();
+        });
+        cancel
+    }
+
+    pub fn twitch_logout(&mut self) {
+        let Some(me) = self.twitch.take() else { return };
+        let key = me.close();
+        self.queue(move |a| {
+            twitch::revoke(a, &key);
+            None
+        });
+    }
+
+    /// Lê a cor do nome na Twitch, ou troca para `new`.
+    pub fn twitch_color(&self, new: Option<&'static str>) {
+        let Some(me) = self.twitch.clone() else { return };
+        self.queue(move |a| {
+            let saved = new.map_or(Ok(()), |c| me.set_color(a, c));
+            Some(Msg::TwitchColor(saved.and_then(|()| me.color(a))))
+        });
     }
 
     pub fn identity(&self, channel: u64) {
@@ -332,11 +428,17 @@ impl Net {
 
     /// Envia uma única vez: numa falha quem decide repetir é a pessoa.
     pub fn send_chat(&self, slug: &str, room: u64, content: String, reply: Option<Reply>, quick: bool) {
-        let Some(token) = self.token.clone() else { return };
+        if !self.logged(slug) {
+            return;
+        }
+        let (token, me) = (self.token.clone().unwrap_or_default(), self.twitch.clone());
         let (slug, agent, tx, ctx) =
             (slug.to_owned(), self.agent.clone(), self.tx.clone(), self.ctx.clone());
         std::thread::spawn(move || {
-            let result = post_chat(&agent, room, &token, &chat_body(content.clone(), reply));
+            let result = match me.filter(|_| twitch::login(&slug).is_some()) {
+                Some(me) => me.send(&agent, room, &content, reply.as_ref().map(|r| r.id.as_str())),
+                None => post_chat(&agent, room, &token, &chat_body(content.clone(), reply)),
+            };
             let _ = tx.send(Msg::Sent { slug, content, quick, result });
             ctx.request_repaint();
         });
@@ -468,9 +570,11 @@ fn decode_sticker(bytes: &[u8]) -> Option<(ColorImage, Vec<f32>)> {
     Some((ColorImage::from_rgba_unmultiplied(size, &pixels), ends))
 }
 
+/// A Twitch só responde a programas com uma conta conectada.
+const NO_TWITCH: &str = "Entre na Twitch para ver os canais dela";
 const BAD: &str = "resposta inesperada da Kick";
 
-fn text(v: &Value) -> String {
+pub fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
 
@@ -516,7 +620,6 @@ fn fetch_live(a: &ureq::Agent, slug: &str, token: Option<&str>) -> Result<Option
 
 /// A gravação que o site usa na barra de tempo; `None` se o canal não grava.
 fn fetch_dvr(a: &ureq::Agent, slug: &str, token: Option<&str>) -> Option<Dvr> {
-    use std::io::Read as _;
     let info = get_json(a, &format!("https://web.kick.com/api/v1/channels/{slug}/livestream")).ok()?;
     let id = info["data"]["livestream"]["id"].as_str()?;
     let ask = |token: Option<&str>| -> Option<String> {
@@ -534,16 +637,21 @@ fn fetch_dvr(a: &ureq::Agent, slug: &str, token: Option<&str>) -> Option<Dvr> {
     };
     let url = token.and_then(|t| ask(Some(t))).or_else(|| ask(None))?;
     let variants = parse_master(&get_text(a, &url).ok()?);
-    // A lista de uma live longa é grande, e a duração vem logo no começo.
-    let mut head = Vec::new();
-    let list = a.get(&variants.first()?.url).call().ok()?;
-    list.into_body().into_reader().take(1024).read_to_end(&mut head).ok()?;
-    let length = recorded(&String::from_utf8_lossy(&head))?;
+    let length = recorded(a, &variants.first()?.url)?;
     Some(Dvr { variants, length, at: std::time::Instant::now() })
 }
 
-/// Segundos já gravados, segundo o cabeçalho da lista.
-fn recorded(m3u8: &str) -> Option<f64> {
+/// Segundos já gravados, segundo o cabeçalho da lista de uma qualidade.
+fn recorded(a: &ureq::Agent, url: &str) -> Option<f64> {
+    use std::io::Read as _;
+    // A lista de uma live longa é grande, e a duração vem logo no começo.
+    let mut head = Vec::new();
+    let list = a.get(url).call().ok()?;
+    list.into_body().into_reader().take(1024).read_to_end(&mut head).ok()?;
+    total_seconds(&String::from_utf8_lossy(&head))
+}
+
+fn total_seconds(m3u8: &str) -> Option<f64> {
     m3u8.lines().find_map(|l| l.strip_prefix("#EXT-X-TWITCH-TOTAL-SECS:"))?.trim().parse().ok()
 }
 
@@ -709,8 +817,8 @@ mod tests {
 
     #[test]
     fn recording_length() {
-        assert_eq!(recorded("#EXTM3U\n#EXT-X-TWITCH-TOTAL-SECS:3605.100\n#EXTINF:1,"), Some(3605.1));
-        assert_eq!(recorded("#EXTM3U"), None);
+        assert_eq!(total_seconds("#EXTM3U\n#EXT-X-TWITCH-TOTAL-SECS:3605.100\n#EXTINF:1,"), Some(3605.1));
+        assert_eq!(total_seconds("#EXTM3U"), None);
     }
 
     #[test]

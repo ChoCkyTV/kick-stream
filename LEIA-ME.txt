@@ -1,4 +1,4 @@
-﻿KICK STREAM - assista às lives da Kick sem navegador
+﻿PLAY STREAM - assista às lives da Kick e da Twitch
 
 1. Extraia todos os arquivos para uma pasta.
 2. Abra o KickStream.exe. Se o Windows avisar que não reconhece o programa,
@@ -6,6 +6,9 @@
 3. Clique em "Entrar na Kick" e faça login na página da Kick. É só na primeira
    vez. O app não vê a sua senha; a sessão fica criptografada neste PC, no
    arquivo conta.bin. Não mande esse arquivo para ninguém.
+4. "Entrar na Twitch" abre o seu navegador: confirme lá e volte para o app.
+   Essa sessão fica no arquivo twitch.bin, que também é só seu. As duas contas
+   funcionam juntas; clique na foto de uma delas para sair.
 
 ATALHOS
 F ou duplo clique: tela cheia     C: chat          B: lateral
@@ -15,11 +18,18 @@ R: voltar para o ao vivo          Esc: sair da tela cheia ou da live
 
 VOLTAR A LIVE
 Clique ou arraste na barra verde embaixo do vídeo. As setas para os lados
-pulam 10 segundos. Só aparece quando o canal grava a live na Kick.
+pulam 10 segundos. Só aparece quando o canal grava a live. Na Twitch,
+precisa estar com a conta conectada.
+
+TWITCH
+Os canais da Twitch aparecem em roxo. O vídeo toca no player oficial dela, com
+os anúncios dela. Algumas lives, como as de jogos para adultos, pedem a sua
+conta também no player: com a live aberta, clique na sua foto da Twitch e em
+"Entrar também no player". Esse login fica na pasta twitch-player.
 
 ABAS
 Clique com o botão do meio (a bolinha) numa live para abrir em outra aba.
-As abas de trás continuam ao vivo, sem som. Ctrl+Tab troca, Ctrl+W ou X fecha.
+As abas de trás continuam ao vivo, sem som (as da Twitch ficam pausadas). Ctrl+Tab troca, Ctrl+W ou X fecha.
 
 CHAT
 Escreva no campo embaixo do chat e aperte Enter. A carinha abre os emotes.
@@ -31,12 +41,13 @@ Passe o mouse numa mensagem para responder. Rolar para cima pausa o chat.
 Clique no nome de alguém para responder ou mutar a pessoa só para você.
 Na engrenagem ficam as Configurações de Chat: seus distintivos e a cor do seu
 nome, a aparência do chat, os usuários mutados e o chat em janela separada.
+Nas lives da Twitch a engrenagem tem também os filtros, a pausa e as respostas.
 
 ATUALIZAR
 Quando sai versão nova, aparece um botão "Atualizar" embaixo dos seus canais.
 Ele baixa, instala por cima e abre o programa de novo. O login continua.
 
-Precisa de Windows 10 ou 11 de 64 bits. Não é um app oficial da Kick.
+Precisa de Windows 10 ou 11 de 64 bits. Não é um app oficial da Kick nem da Twitch.
 Fonte: Inter (rsms.me/inter), licença OFL.
 Voz: whisper.cpp (github.com/ggml-org/whisper.cpp), licença MIT.
 Vídeo: libmpv (mpv.io), software livre sob licença GPL/LGPL,

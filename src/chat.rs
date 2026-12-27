@@ -16,6 +16,8 @@ pub enum Part {
     Text(String),
     Link(String),
     Emote { id: String, name: String },
+    /// Trecho que a Twitch marcou; um bit para cada tipo de filtro.
+    Flagged(u8, String),
 }
 
 pub enum Badge {
@@ -69,16 +71,16 @@ pub struct EmoteInfo {
 }
 
 /// Regras e selos do chat do canal.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Room {
     pub id: u64,
     pub channel: u64,
     sub_badges: Vec<(u64, String)>,
-    followers: bool,
-    subscribers: bool,
-    emotes: bool,
+    pub followers: bool,
+    pub subscribers: bool,
+    pub emotes: bool,
     /// Segundos entre mensagens; 0 = sem modo lento.
-    slow: u64,
+    pub slow: u64,
 }
 
 impl Room {
@@ -167,6 +169,9 @@ pub enum Event {
     Activity(Activity),
     Deleted(String),
     Banned(String),
+    BannedId(u64),
+    /// Conectou, mas sem mensagens antigas para mostrar.
+    Connected,
     Cleared,
     Offline,
 }
@@ -186,8 +191,8 @@ pub struct Chat {
     pub activity: VecDeque<Activity>,
     /// Quando o primeiro aviso apareceu.
     pub activity_since: Option<Instant>,
-    /// Letra, espaço, hora e largura com que as alturas foram medidas.
-    pub measured: [f32; 4],
+    /// Letra, espaço, hora, largura, filtros e respostas com que as alturas foram medidas.
+    pub measured: [f32; 6],
     pub connected: bool,
     stop: Arc<AtomicBool>,
 }
@@ -201,7 +206,7 @@ impl Drop for Chat {
 impl Chat {
     pub const SLOW_STEP: Duration = Duration::from_millis(250);
 
-    pub fn open(slug: &str, agent: ureq::Agent, tx: Sender<Msg>, ctx: egui::Context) -> Self {
+    pub fn open(slug: &str, twitch: Option<crate::twitch::Account>, agent: ureq::Agent, tx: Sender<Msg>, ctx: egui::Context) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let (thread_stop, thread_slug) = (stop.clone(), slug.to_owned());
         std::thread::spawn(move || {
@@ -212,7 +217,10 @@ impl Chat {
             let mut wait = 2;
             while !thread_stop.load(Ordering::Relaxed) {
                 let started = Instant::now();
-                let _ = run(&agent, &thread_slug, &thread_stop, &send);
+                let _ = match crate::twitch::login(&thread_slug) {
+                    Some(login) => crate::twitch::run(&agent, twitch.as_deref(), login, &thread_stop, &send),
+                    None => run(&agent, &thread_slug, &thread_stop, &send),
+                };
                 if thread_stop.load(Ordering::Relaxed) {
                     return;
                 }
@@ -229,7 +237,7 @@ impl Chat {
         });
         Self { slug: slug.to_owned(), room: Room::default(), lines: VecDeque::new(), paused: false,
             waiting: VecDeque::new(), slow: VecDeque::new(), reading: false, released: Instant::now(),
-            activity: VecDeque::new(), activity_since: None, measured: [0.0; 4], connected: false, stop }
+            activity: VecDeque::new(), activity_since: None, measured: [0.0; 6], connected: false, stop }
     }
 
     pub fn apply(&mut self, event: Event) {
@@ -251,6 +259,8 @@ impl Chat {
             }
             Event::Deleted(id) => self.retain(|l| l.id != id),
             Event::Banned(user) => self.retain(|l| l.user != user),
+            Event::BannedId(id) => self.retain(|l| l.user_id != id),
+            Event::Connected => self.connected = true,
             Event::Cleared => self.retain(|_| false),
             Event::Offline => self.connected = false,
         }
@@ -285,15 +295,16 @@ impl Chat {
     }
 
     /// Como no site: com o mouse em cima, entram no máximo quatro mensagens
-    /// por segundo; ao sair, entra o que faltava. `true` se ainda há fila.
-    pub fn read_slowly(&mut self, reading: bool) -> bool {
+    /// por segundo; ao sair, entra o que faltava. Com `hold`, como na Twitch,
+    /// não entra nenhuma. Devolve quantas esperam.
+    pub fn read_slowly(&mut self, reading: bool, hold: bool) -> usize {
         self.reading = reading;
         if self.paused {
-            return false;
+            return 0;
         }
         if !reading {
             self.lines.append(&mut self.slow);
-        } else if self.released.elapsed() >= Self::SLOW_STEP {
+        } else if !hold && self.released.elapsed() >= Self::SLOW_STEP {
             if let Some(line) = self.slow.pop_front() {
                 self.lines.push_back(line);
                 self.released = Instant::now();
@@ -301,7 +312,7 @@ impl Chat {
         }
         let extra = self.lines.len().saturating_sub(MAX_MESSAGES);
         self.lines.drain(..extra);
-        !self.slow.is_empty()
+        self.slow.len()
     }
 
     /// Volta a acompanhar, com o que chegou durante a pausa.
@@ -313,7 +324,19 @@ impl Chat {
     }
 }
 
-type Fail = Box<dyn std::error::Error>;
+pub type Fail = Box<dyn std::error::Error>;
+
+/// Conexão que acorda de tempos em tempos, para notar que o chat foi fechado.
+pub fn connect(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>, Fail> {
+    let (ws, _) = tungstenite::connect(url)?;
+    let tcp = match ws.get_ref() {
+        MaybeTlsStream::NativeTls(s) => s.get_ref(),
+        MaybeTlsStream::Plain(s) => s,
+        _ => return Err("conexão inesperada".into()),
+    };
+    tcp.set_read_timeout(Some(Duration::from_secs(1)))?;
+    Ok(ws)
+}
 
 fn run(agent: &ureq::Agent, slug: &str, stop: &AtomicBool, send: &dyn Fn(Event)) -> Result<(), Fail> {
     let get = |url: String| -> Result<Value, Fail> {
@@ -346,14 +369,7 @@ fn run(agent: &ureq::Agent, slug: &str, stop: &AtomicBool, send: &dyn Fn(Event))
     let auth = post("/auth/connection".into(), json!({"client_id": id}))?;
     let token = auth["data"]["token"].as_str().ok_or("sem token")?;
 
-    let (mut ws, _) = tungstenite::connect(url)?;
-    let tcp = match ws.get_ref() {
-        MaybeTlsStream::NativeTls(s) => s.get_ref(),
-        MaybeTlsStream::Plain(s) => s,
-        _ => return Err("conexão inesperada".into()),
-    };
-    // Acorda de tempos em tempos para notar que o chat foi fechado.
-    tcp.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut ws = connect(url)?;
     let connect = json!({"id": 1, "connect": {"token": token, "name": "kick-stream"}});
     let subscribe = json!({"id": 2, "subscribe": {"channel": format!("chatrooms.{room}.v2")}});
     // Inscrições, presentes e hosts chegam por canais separados.
@@ -476,7 +492,7 @@ fn clock(iso: &str, offset: i32) -> Option<String> {
 }
 
 /// Minutos entre a hora do PC e a UTC.
-fn utc_offset() -> i32 {
+pub fn utc_offset() -> i32 {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetTimeZoneInformation(info: *mut i32) -> u32;
@@ -535,7 +551,7 @@ fn parse_reply(metadata: &Value) -> Option<(String, String)> {
     let user = m["original_sender"]["username"].as_str()?.to_owned();
     let mut text = String::new();
     for part in parse_parts(m["original_message"]["content"].as_str()?) {
-        let (Part::Text(t) | Part::Link(t) | Part::Emote { name: t, .. }) = part;
+        let (Part::Text(t) | Part::Link(t) | Part::Flagged(_, t) | Part::Emote { name: t, .. }) = part;
         text.push_str(&t);
         text.push(' ');
     }
@@ -543,7 +559,7 @@ fn parse_reply(metadata: &Value) -> Option<(String, String)> {
 }
 
 /// Texto corrido, com os endereços separados para virarem links.
-fn push_text(out: &mut Vec<Part>, text: &str) {
+pub fn push_text(out: &mut Vec<Part>, text: &str) {
     let mut plain: Vec<&str> = Vec::new();
     for word in text.split_whitespace() {
         if word.starts_with("https://") || word.starts_with("http://") {
@@ -560,7 +576,7 @@ fn push_text(out: &mut Vec<Part>, text: &str) {
     }
 }
 
-/// Os números dos emotes de uma mensagem.
+/// Os números dos emotes de uma mensagem; os da Twitch começam com `t/`.
 pub fn emote_ids(s: &str) -> Vec<String> {
     let id = |p| if let Part::Emote { id, .. } = p { Some(id) } else { None };
     parse_parts(s).into_iter().filter_map(id).collect()
@@ -574,7 +590,10 @@ fn parse_parts(mut s: &str) -> Vec<Part> {
         let rest = &s[start + 7..];
         let emote = rest.find(']').and_then(|end| {
             let (id, name) = rest[..end].split_once(':').unwrap_or((&rest[..end], ""));
-            let ok = !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+            let ok = match id.strip_prefix("t/") {
+                Some(id) => crate::twitch::valid_emote(id),
+                None => !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()),
+            };
             ok.then_some((id, name, end))
         });
         match emote {
@@ -614,7 +633,7 @@ mod tests {
         parse_parts(s)
             .into_iter()
             .map(|p| match p {
-                Part::Text(t) => t,
+                Part::Text(t) | Part::Flagged(_, t) => t,
                 Part::Link(l) => format!("<{l}>"),
                 Part::Emote { id, name } => format!("#{id}{name}"),
             })

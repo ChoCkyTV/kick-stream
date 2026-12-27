@@ -4,11 +4,12 @@ O Windows pode avisar que não reconhece o programa, porque ele não tem assinat
 
 **Novidades**
 
-- Configurações de Chat como no site da Kick, na engrenagem do chat:
-  - **Identidade:** escolha seus distintivos e a cor do seu nome.
-  - **Aparência do Chat:** letra, largura, espaçamento, hora das mensagens, rolagem suave, emotes rápidos e ilha de atividade.
-  - **Usuários Mutados:** clique no nome de alguém no chat para mutar; na lista, desmute.
-  - **Pop-out do Chat:** o chat numa janela separada.
-- Avisos de inscrições, presentes e hosts em cima do chat.
+- **Nome novo:** o Kick Stream agora se chama Play Stream.
+- **Lives da Twitch:** assista no mesmo programa, com chat, resolução, abas, modo teatro e volta no tempo.
+- **Duas contas juntas:** Kick e Twitch lado a lado, cada uma com a sua foto. Os canais da Kick aparecem em verde e os da Twitch em roxo.
+- **Chat da Twitch** com as configurações dela: filtros, pausa, aparência, respostas e cor do nome.
+- **Ícone novo**, metade verde e metade roxo.
 
-Já tem o Kick Stream instalado? Não precisa desinstalar: instale por cima. O login e as configurações continuam.
+O vídeo da Twitch toca no player oficial dela, com os anúncios dela.
+
+Já tem o Kick Stream instalado? É o mesmo programa. Não precisa desinstalar: clique em **Atualizar** ou instale por cima. O login e as configurações continuam.
