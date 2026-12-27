@@ -277,10 +277,7 @@ impl App {
                 if ui.rect_contains_pointer(rect) {
                     let tint = Color32::from_white_alpha(14);
                     ui.painter().set(back, Shape::rect_filled(rect, 8.0, tint));
-                    let at = Rect::from_min_size(rect.right_top() + vec2(-74.0, 2.0), vec2(72.0, 22.0));
-                    let button = egui::Button::new(RichText::new("Responder").size(11.0))
-                        .fill(Color32::from_rgb(36, 40, 47));
-                    if can_reply && ui.put(at, button).clicked() {
+                    if can_reply && reply_button(ui, rect, &line.id) {
                         reply = Some(Reply {
                             id: line.id.clone(),
                             user: line.user.clone(),
@@ -462,6 +459,18 @@ impl App {
             c.sending = Some((std::mem::take(&mut c.text), reply));
         }
     }
+}
+
+/// Flutua no canto da mensagem. Não usa `ui.put`, que mudaria o ponto onde a
+/// próxima mensagem começa e faria o chat tremer debaixo do mouse.
+fn reply_button(ui: &mut Ui, message: Rect, id: &str) -> bool {
+    let at = Rect::from_min_size(message.right_top() + vec2(-74.0, 2.0), vec2(72.0, 22.0));
+    let place = egui::UiBuilder::new()
+        .scope_id(egui::Id::unique(("responder", id)))
+        .max_rect(at)
+        .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown));
+    let button = egui::Button::new(RichText::new("Responder").size(11.0)).fill(Color32::from_rgb(36, 40, 47));
+    ui.new_child(place).add(button).clicked()
 }
 
 fn message(ui: &mut Ui, line: &Line, room: &Room, stickers: &mut Stickers, size: f32) {
@@ -722,5 +731,15 @@ mod tests {
         assert_eq!((c.note.as_str(), c.sending.is_some()), ("calma", true));
         c.sent(Ok(()), false);
         assert_eq!((c.text.as_str(), c.note.as_str()), ("oi", ""));
+    }
+
+    #[test]
+    fn reply_button_does_not_move_the_chat() {
+        egui::__run_test_ui(|ui| {
+            let message = ui.allocate_space(vec2(300.0, 60.0)).1;
+            let next = ui.cursor();
+            reply_button(ui, message, "a");
+            assert_eq!(ui.cursor(), next);
+        });
     }
 }

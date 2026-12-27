@@ -2,6 +2,7 @@ mod chat_panel;
 mod opening;
 mod rewind;
 mod tabs;
+mod updater;
 
 use crate::account;
 use crate::chat::Chat;
@@ -99,6 +100,7 @@ pub struct App {
     /// A Kick manda os ao vivo primeiro? Se sim, dá para ler só o começo.
     live_first: bool,
     refreshes: u32,
+    updater: updater::Updater,
     login: Option<Child>,
     account_note: String,
     #[cfg(feature = "ui-test")]
@@ -144,6 +146,7 @@ impl App {
             followed: Vec::new(),
             live_first: false,
             refreshes: 0,
+            updater: updater::Updater::default(),
             login: None,
             account_note: String::new(),
             #[cfg(feature = "ui-test")]
@@ -164,6 +167,7 @@ impl App {
         for slug in app.cfg.channels.clone() {
             app.net.profile(&slug);
         }
+        app.net.check_update(true);
         app.refresh();
         if let Some(slug) = start {
             app.play(&slug);
@@ -176,6 +180,10 @@ impl App {
         // De tempos em tempos relê tudo, para pegar canais recém-seguidos.
         let full = self.followed.is_empty() || !self.live_first || self.refreshes % 10 == 0;
         self.refreshes += 1;
+        // A cada três horas com o programa aberto.
+        if self.refreshes % 180 == 0 {
+            self.net.check_update(false);
+        }
         self.net.followed(full);
         for slug in &self.cfg.channels {
             if !self.followed.contains(slug) {
@@ -503,6 +511,8 @@ impl App {
                     p.dvr = Some(dvr);
                 }
             }
+            Msg::Release(release) => self.updater.found(release),
+            Msg::Installer(result) => self.update_ready(ctx, result),
             Msg::Search { query, hits } => {
                 if query == self.query.trim() {
                     self.hits = Some(hits);
@@ -722,6 +732,7 @@ impl App {
     }
 
     fn account(&mut self, ui: &mut Ui) {
+        self.update_button(ui);
         if !self.account_note.is_empty() {
             ui.label(RichText::new(&self.account_note).size(12.0).color(DIM));
         }

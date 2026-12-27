@@ -41,8 +41,16 @@ Name: "{autodesktop}\Kick Stream"; Filename: "{app}\KickStream.exe"; Tasks: atal
 
 [Run]
 Filename: "{app}\KickStream.exe"; Description: "Abrir o Kick Stream"; Flags: nowait postinstall skipifsilent
+; Quando é o próprio programa que se atualiza, ele abre de novo sozinho.
+Filename: "{app}\KickStream.exe"; Flags: nowait; Check: AbrirNoFim
 
 [UninstallDelete]
 Type: files; Name: "{app}\conta.bin"
 Type: files; Name: "{app}\config.json"
 Type: files; Name: "{app}\*.old"
+
+[Code]
+function AbrirNoFim: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:ABRIR|0}') = '1');
+end;

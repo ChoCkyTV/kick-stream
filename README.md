@@ -8,6 +8,7 @@ Um programa leve para Windows, feito em Rust, só para assistir às lives da [Ki
 - Microfone que digita o que você fala, tudo no seu PC
 - Voltar a live para ver o que já passou
 - Várias lives em abas
+- Atualiza sozinho com um clique quando sai versão nova
 
 ## Baixar
 
@@ -19,7 +20,7 @@ O login é feito na página da própria Kick, e o app não vê a sua senha. A se
 
 ## Gerar o instalador
 
-O GitHub faz tudo: mude `version` no `Cargo.toml` e vá em **Actions > Gerar o instalador > Run workflow**. O instalador aparece em Releases.
+O GitHub faz tudo: mude `version` no `Cargo.toml`, escreva as novidades no `NOTAS.md` e vá em **Actions > Gerar o instalador > Run workflow**. O instalador aparece em Releases.
 
 Para compilar no seu PC, instale o [rustup](https://rustup.rs) com `stable-x86_64-pc-windows-gnu` e o 7-Zip, e rode:
 

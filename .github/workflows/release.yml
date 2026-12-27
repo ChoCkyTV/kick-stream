@@ -84,6 +84,26 @@ jobs:
           if ($LASTEXITCODE -or "$text" -notmatch 'country') { throw "A voz nao funcionou: $text" }
           "Voz: $text"
 
+      # O que o botão "Atualizar" faz: instala por cima e abre o programa de novo.
+      - name: Testar a atualização
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Kick Stream"
+          Set-Content "$app\conta.bin", "$app\config.json" 'teste'
+          Set-Content "$app\LEIA-ME.txt" 'antigo'
+          $log = "$env:RUNNER_TEMP\instalador.log"
+          $p = Start-Process saida\KickStream-Setup.exe "/SILENT /SUPPRESSMSGBOXES /NORESTART /ABRIR=1 /LOG=`"$log`"" -PassThru
+          $null = $p.Handle # sem isto o ExitCode vem vazio
+          if (-not $p.WaitForExit(300000)) { throw 'A atualizacao nao terminou' }
+          if ($p.ExitCode) { throw "A atualizacao falhou: $($p.ExitCode)" }
+          foreach ($f in 'conta.bin', 'config.json') {
+            if (-not (Test-Path "$app\$f")) { throw "A atualizacao apagou $f" }
+          }
+          if ((Get-Content "$app\conta.bin") -ne 'teste') { throw 'A atualizacao mexeu no login' }
+          if ((Get-FileHash "$app\LEIA-ME.txt").Hash -ne (Get-FileHash dist\LEIA-ME.txt).Hash) { throw 'Nao trocou os arquivos' }
+          if (-not (Select-String -Path $log -SimpleMatch -CaseSensitive 'Filename: ' | Where-Object { $_.Line -match 'KickStream\.exe' })) {
+            throw 'O programa nao foi aberto no fim'
+          }
+
       - name: Publicar
         env:
           GH_TOKEN: ${{ github.token }}

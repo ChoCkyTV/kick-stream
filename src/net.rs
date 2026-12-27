@@ -4,6 +4,7 @@ use crate::chat::EmoteInfo;
 use eframe::egui::{self, ColorImage};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -69,6 +70,10 @@ pub enum Msg {
     /// Emote ou selo: quadros empilhados e quando cada um termina.
     Sticker { key: String, image: ColorImage, ends: Vec<f32> },
     Emotes { slug: String, sets: Vec<(String, Vec<EmoteInfo>)> },
+    /// Há versão nova do programa.
+    Release(crate::update::Release),
+    /// O instalador dela, já baixado e conferido.
+    Installer(Result<std::path::PathBuf, String>),
     /// Texto ditado no microfone.
     Voice { slug: String, result: Result<String, String> },
     /// `quick` = veio de um clique nos emotes recentes, não do campo de texto.
@@ -273,6 +278,26 @@ impl Net {
         crate::voice::Voice::start(slug, self.ctx.clone(), move |result| {
             let _ = tx.send(Msg::Voice { slug: to, result });
         })
+    }
+
+    pub fn check_update(&self, starting: bool) {
+        if starting {
+            std::thread::spawn(crate::update::clean);
+        }
+        self.queue_later(|a| crate::update::check(a).map(Msg::Release));
+    }
+
+    /// Fora da fila, porque demora.
+    pub fn download_update(&self, release: crate::update::Release, progress: Arc<AtomicU32>) {
+        let (agent, tx, ctx) = (self.agent.clone(), self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let result = crate::update::download(&agent, &release, |p| {
+                progress.store(p, Ordering::Relaxed);
+                ctx.request_repaint();
+            });
+            let _ = tx.send(Msg::Installer(result));
+            ctx.request_repaint();
+        });
     }
 
     /// Envia uma única vez: numa falha quem decide repetir é a pessoa.

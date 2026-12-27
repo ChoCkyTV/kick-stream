@@ -30,6 +30,10 @@ neste PC, pela pasta voz: o som não é gravado nem enviado para ninguém.
 Passe o mouse numa mensagem para responder. Rolar para cima pausa o chat.
 Na engrenagem dá para mudar o tamanho da fonte.
 
+ATUALIZAR
+Quando sai versão nova, aparece um botão "Atualizar" embaixo dos seus canais.
+Ele baixa, instala por cima e abre o programa de novo. O login continua.
+
 Precisa de Windows 10 ou 11 de 64 bits. Não é um app oficial da Kick.
 Fonte: Inter (rsms.me/inter), licença OFL.
 Voz: whisper.cpp (github.com/ggml-org/whisper.cpp), licença MIT.
