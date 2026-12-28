@@ -1,5 +1,5 @@
 //! Lives da Twitch na tela. O player dela é uma janela por cima da nossa, em
-//! que não dá para desenhar: os nossos botões ficam em faixas em volta dele.
+//! que não dá para desenhar: os nossos botões ficam em faixas cortadas dela.
 use super::{App, BG, DIM, HIDE_CONTROLS, Paint, Status, TEXT, clipped, icon_button, is_fullscreen, theater_icon, viewers};
 use crate::embed::{Embed, Event};
 use crate::{twitch, webprofile};
@@ -30,6 +30,8 @@ pub struct TwitchVideo {
     open: HashMap<String, Embed>,
     /// Onde ele fica neste quadro.
     area: Option<Rect>,
+    /// Os controles estão à vista.
+    controls: bool,
     /// Última posição do mouse.
     mouse: Option<Pos2>,
     /// Escolhendo a resolução.
@@ -102,17 +104,6 @@ fn watch(ctx: &egui::Context) {
     });
 }
 
-/// O vídeo cabe entre as faixas sem diminuir?
-fn fits(rect: Rect) -> bool {
-    rect.width() * 9.0 / 16.0 <= rect.height() - TOP - BAR
-}
-
-/// O mouse aqui traz os controles? Quando eles diminuem o vídeo, só perto do
-/// alto e de baixo.
-fn calls(rect: Rect, mouse: Pos2) -> bool {
-    rect.contains(mouse) && (fits(rect) || mouse.y < rect.top() + TOP || mouse.y > rect.bottom() - BAR)
-}
-
 impl App {
     fn twitch_open(&self) -> Option<&str> {
         self.player.as_ref().map(|p| p.slug.as_str()).filter(|s| twitch::login(s).is_some())
@@ -174,7 +165,7 @@ impl App {
 
     pub(super) fn twitch_player(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let mut rect = ui.max_rect();
+        let rect = ui.max_rect();
         watch(&ctx);
         let (mouse, esc) = outside();
         let mouse = mouse.map(|p| pos2(p.0 as f32, p.1 as f32) / ctx.pixels_per_point());
@@ -185,7 +176,7 @@ impl App {
         }
         let moved = mouse != std::mem::replace(&mut self.twitch_video.mouse, mouse);
         // Arrastando o volume, o mouse pode sair da faixa.
-        let near = mouse.is_some_and(|m| calls(rect, m));
+        let near = mouse.is_some_and(|m| rect.contains(m));
         let dragging = ctx.input(|i| i.pointer.any_down()) && self.last_activity.elapsed() < HIDE_CONTROLS;
         if near && moved || dragging {
             self.last_activity = Instant::now();
@@ -199,20 +190,14 @@ impl App {
         }
         let bar = rect.with_min_y(rect.bottom() - BAR);
         let top = rect.with_max_y(rect.top() + TOP);
-        // Onde o vídeo cabe entre as faixas ele nem se mexe quando elas somem.
-        if controls || fits(rect) {
-            rect = Rect::from_min_max(top.left_bottom(), bar.right_top());
-        }
+        self.twitch_video.controls = controls;
+        self.cover(ui, rect);
         if controls {
             self.twitch_bar(ui, bar);
             if self.twitch_title(ui, top) {
                 return;
             }
-        } else {
-            ui.painter().rect_filled(top, 0.0, Color32::BLACK);
-            ui.painter().rect_filled(bar, 0.0, Color32::BLACK);
         }
-        self.cover(ui, rect);
         let Some(p) = &self.player else { return };
         let Status::Message(text) = &p.status else {
             // A prévia crescendo passaria por baixo dele.
@@ -397,6 +382,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         let sound = (self.cfg.volume, self.muted);
+        let cut = if self.twitch_video.controls { (TOP, BAR) } else { (0.0, 0.0) };
 
         // Só a aba à vista cria o player: a Twitch não toca escondida.
         if let (Some(slug), Some(_)) = (&here, area) {
@@ -419,7 +405,7 @@ impl App {
         for (slug, e) in &mut self.twitch_video.open {
             let mine = here.as_ref() == Some(slug);
             e.set_sound(sound.0, sound.1);
-            e.place(area.filter(|_| mine), ctx.pixels_per_point());
+            e.place(area.filter(|_| mine), cut, ctx.pixels_per_point());
             // Um clique na nossa parte traz o teclado de volta, para dar para escrever.
             if mine && clicked {
                 e.unfocus();
@@ -478,21 +464,5 @@ impl App {
         if let Some(p) = parked.chain(self.player.as_mut()).find(|p| p.slug == slug) {
             p.status = status;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn controls_come_with_the_mouse() {
-        let theater = Rect::from_min_size(pos2(0.0, 0.0), vec2(1580.0, 1040.0));
-        assert!(calls(theater, pos2(800.0, 500.0)));
-        let full = Rect::from_min_size(pos2(0.0, 0.0), vec2(1920.0, 1080.0));
-        assert!(!calls(full, pos2(900.0, 500.0)));
-        assert!(calls(full, pos2(900.0, 1070.0)) && calls(full, pos2(900.0, 10.0)));
-        // No chat ao lado ou no outro monitor.
-        assert!(!calls(theater, pos2(1700.0, 1030.0)) && !calls(full, pos2(2500.0, 1070.0)));
     }
 }

@@ -4,7 +4,7 @@ Antes se chamava Kick Stream.
 
 Um programa leve para Windows, feito em Rust, só para assistir às lives da [Kick](https://kick.com) e da [Twitch](https://www.twitch.tv).
 
-- Seus canais seguidos do lado, com quem está ao vivo primeiro: Kick em verde, Twitch em roxo
+- Seus canais seguidos do lado, com quem está ao vivo primeiro: Kick em cima, em verde, e Twitch embaixo, em roxo
 - As duas contas conectadas ao mesmo tempo, cada uma com a sua foto
 - Live com o chat do lado, modo teatro e tela cheia
 - Chat para ler e escrever, com emotes, respostas e envio de emote com um clique

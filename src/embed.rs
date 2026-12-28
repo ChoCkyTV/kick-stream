@@ -4,7 +4,16 @@ use eframe::egui::{Context, OpenUrl, Rect};
 use std::sync::mpsc::{Receiver, channel};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn CreateRectRgn(left: i32, top: i32, right: i32, bottom: i32) -> isize;
+}
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetWindowRgn(window: isize, region: isize, redraw: i32) -> i32;
+}
 
 /// Dentro do player: avisa se há uma conta nele, e quando isso muda. Só olha se o
 /// cookie existe, nunca o que tem nele.
@@ -53,6 +62,8 @@ pub struct Embed {
     pub account: Option<bool>,
     shown: bool,
     bounds: Option<wry::Rect>,
+    /// Quanto está cortado em cima e embaixo, em pixels.
+    cut: (i32, i32),
     pub qualities: Vec<String>,
     pub quality: Option<usize>,
     /// A resolução preferida já foi aplicada.
@@ -170,7 +181,7 @@ impl Embed {
         if let Err(e) = crate::webprofile::allow_account(&view) {
             log(&e.to_string());
         }
-        Ok(Self { view, events, playing: false, ad: false, ready: false, account: None, shown: false, bounds: None, qualities: Vec::new(), quality: None, chosen: false, sound })
+        Ok(Self { view, events, playing: false, ad: false, ready: false, account: None, shown: false, bounds: None, cut: (0, 0), qualities: Vec::new(), quality: None, chosen: false, sound })
     }
 
     pub fn poll(&mut self) -> Vec<Event> {
@@ -189,17 +200,26 @@ impl Embed {
         events
     }
 
-    /// Aparece em `rect`; sem ele, some e pausa.
-    pub fn place(&mut self, rect: Option<Rect>, scale: f32) {
+    /// Aparece em `rect`, menos as faixas `cut` do alto e de baixo; sem ele, some
+    /// e pausa. Cortar não muda o tamanho do vídeo, que por isso não se mexe.
+    pub fn place(&mut self, rect: Option<Rect>, cut: (f32, f32), scale: f32) {
         if let Some(rect) = rect {
             let rect = rect * scale;
             let bounds = wry::Rect {
                 position: PhysicalPosition::new(rect.min.x.round() as i32, rect.min.y.round() as i32).into(),
                 size: PhysicalSize::new(rect.width().round() as u32, rect.height().round() as u32).into(),
             };
-            if self.bounds != Some(bounds) {
+            let cut = ((cut.0 * scale).round() as i32, (cut.1 * scale).round() as i32);
+            let moved = self.bounds != Some(bounds);
+            if moved {
+                log(&format!("lugar {rect:?}"));
                 let _ = self.view.set_bounds(bounds);
                 self.bounds = Some(bounds);
+            }
+            if self.cut != cut || moved && cut != (0, 0) {
+                log(&format!("corte {cut:?}"));
+                self.clip(cut, rect.width().round() as i32, rect.height().round() as i32);
+                self.cut = cut;
             }
         }
         if rect.is_some() != self.shown {
@@ -209,6 +229,19 @@ impl Embed {
             }
             let _ = self.view.set_visible(self.shown);
             self.run(if self.shown { "mostrar()" } else { "esconder()" });
+        }
+    }
+
+    fn clip(&self, cut: (i32, i32), width: i32, height: i32) {
+        let mut window = Default::default();
+        // SAFETY: a janela é a do nosso player, viva enquanto `self` existir; o
+        // Windows fica com a região depois de recebê-la.
+        unsafe {
+            if self.view.controller().ParentWindow(&mut window).is_err() {
+                return;
+            }
+            let region = if cut == (0, 0) { 0 } else { CreateRectRgn(0, cut.0, width, height - cut.1) };
+            SetWindowRgn(window.0 as isize, region, 1);
         }
     }
 

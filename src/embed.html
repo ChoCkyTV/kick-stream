@@ -1,6 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
-<style>html, body, #p { margin: 0; width: 100vw; height: 100vh; overflow: hidden; background: #000 }</style>
+<style>
+html, body { margin: 0; height: 100vh; overflow: hidden; background: #000; display: grid; place-content: center }
+/* Sempre 16:9: ao trocar de resolução o player estica a imagem por um instante
+   até a borda dele, e com sobras em volta o vídeo pulava. */
+#p { width: min(100vw, 100vh * 16 / 9); height: min(100vh, 100vw * 9 / 16); overflow: hidden }
+</style>
 <div id="p"></div>
 <script src="https://player.twitch.tv/js/embed/v1.js"></script>
 <script>
@@ -129,7 +134,12 @@ function cria() {
   const ouve = (nome, f) => este.addEventListener(nome, () => { if (este === player) f(); });
   ouve(Twitch.Player.READY, () => { pronto = true; somVezes = 0; imovel = 0; avisa("pronto"); });
   ouve(Twitch.Player.PLAYING, () => { tocou = true; imovel = 0; estaFora(false); acerta(); avisa("tocando"); });
-  ouve(Twitch.Player.PAUSE, () => avisa("pausado"));
+  // No começo e no fim de um anúncio ele pausa por um instante: só conta a
+  // pausa que a pessoa pediu, ou a que dura.
+  ouve(Twitch.Player.PAUSE, () => {
+    const conta = () => { if (este === player && player.isPaused()) avisa("pausado"); };
+    parado || oculto ? avisa("pausado") : setTimeout(conta, 3000);
+  });
   ouve(Twitch.Player.ONLINE, () => estaFora(false));
   ouve(Twitch.Player.OFFLINE, () => estaFora(true));
   ouve(Twitch.Player.ENDED, () => { if (gravacao) avisa("fim"); });

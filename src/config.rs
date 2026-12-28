@@ -39,6 +39,8 @@ pub struct Config {
     pub chat: bool,
     /// Modo teatro: durante a live, a lateral some.
     pub theater: bool,
+    /// Recolhidos na lateral: ao vivo na Kick, na Twitch, e os offline.
+    pub folded: [bool; 3],
     /// Tamanho da letra do chat.
     pub chat_size: f32,
     pub chat_width: f32,
@@ -88,6 +90,7 @@ impl Config {
             max_height: v["max_height"].as_u64().unwrap_or(0) as u32,
             chat: v["chat"].as_bool().unwrap_or(true),
             theater: v["theater"].as_bool().unwrap_or(false),
+            folded: [0, 1, 2].map(|i| v["folded"][i].as_bool().unwrap_or(false)),
             chat_size: number("chat_size", 14.0, 10.0, 26.0),
             chat_width: number("chat_width", 340.0, 280.0, 420.0),
             chat_spacing: number("chat_spacing", 4.0, 4.0, 12.0),
@@ -137,6 +140,7 @@ impl Config {
             "max_height": self.max_height,
             "chat": self.chat,
             "theater": self.theater,
+            "folded": self.folded,
             "chat_size": self.chat_size,
             "chat_width": self.chat_width,
             "chat_spacing": self.chat_spacing,

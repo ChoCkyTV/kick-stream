@@ -780,10 +780,6 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if self.query.trim().is_empty() {
-                if !self.followed.is_empty() {
-                    ui.label(RichText::new("Canais que você segue").size(12.0).color(DIM));
-                    ui.add_space(4.0);
-                }
                 self.channel_list(ui);
             } else {
                 self.search_results(ui);
@@ -850,67 +846,95 @@ impl App {
         let playing = self.player.as_ref().map(|p| p.slug.clone());
         let (mut open, mut tab, mut remove) = (None, None, None);
         let mut photos = Vec::new();
+        let mut fold = None;
+        // Ao vivo na Kick, ao vivo na Twitch e, no fim, os offline na mesma ordem.
+        let group = |s: &String| match self.channels.get(s).is_some_and(|c| c.live.is_some()) {
+            true => usize::from(twitch::login(s).is_some()),
+            false => SITES.len(),
+        };
+        let mut groups: [Vec<&String>; 3] = Default::default();
         for slug in &order {
-            let empty = Channel::default();
-            let ch = self.channels.get(slug).unwrap_or(&empty);
-            // Id pelo canal: a lista se reordena, e o clique não pode cair em outro.
-            let selected = playing.as_deref() == Some(slug);
-            let (rect, r) = ui.push_id(slug, |ui| row(ui, 48.0, selected)).inner;
-            let live = ch.live.as_ref();
-            let paint = Paint::of(slug);
-            let color = if live.is_some() { paint.name } else { paint.name.lerp_to_gamma(PANEL, 0.5) };
-            let av = Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(34.0));
-            match self.images.get(&format!("a:{slug}")) {
-                Some(t) => {
-                    let tint = if live.is_some() { Color32::WHITE } else { Color32::from_gray(110) };
-                    egui::Image::from_texture(t).corner_radius(17).tint(tint).paint_at(ui, av);
-                }
-                None => {
-                    ui.painter().circle_filled(av.center(), 17.0, HOVER);
-                    if !ch.avatar.is_empty() && ui.is_rect_visible(rect) {
-                        photos.push((format!("a:{slug}"), ch.avatar.clone()));
+            groups[group(slug)].push(slug);
+        }
+        groups[2].sort_by_key(|s| twitch::login(s).is_some());
+        for (i, mine) in groups.into_iter().enumerate() {
+            let (site, color) = SITES.get(i).copied().unwrap_or(("Offline", DIM));
+            if mine.is_empty() {
+                continue;
+            }
+            if site_header(ui, site, color, self.cfg.folded[i]) {
+                fold = Some(i);
+            }
+            if self.cfg.folded[i] {
+                continue;
+            }
+            for slug in mine {
+                let empty = Channel::default();
+                let ch = self.channels.get(slug).unwrap_or(&empty);
+                // Id pelo canal: a lista se reordena, e o clique não pode cair em outro.
+                let selected = playing.as_deref() == Some(slug);
+                let (rect, r) = ui.push_id(slug, |ui| row(ui, 48.0, selected)).inner;
+                let live = ch.live.as_ref();
+                let paint = Paint::of(slug);
+                let color = if live.is_some() { paint.name } else { paint.name.lerp_to_gamma(PANEL, 0.5) };
+                let av = Rect::from_center_size(rect.left_center() + vec2(26.0, 0.0), Vec2::splat(34.0));
+                match self.images.get(&format!("a:{slug}")) {
+                    Some(t) => {
+                        let tint = if live.is_some() { Color32::WHITE } else { Color32::from_gray(110) };
+                        egui::Image::from_texture(t).corner_radius(17).tint(tint).paint_at(ui, av);
+                    }
+                    None => {
+                        ui.painter().circle_filled(av.center(), 17.0, HOVER);
+                        if !ch.avatar.is_empty() && ui.is_rect_visible(rect) {
+                            photos.push((format!("a:{slug}"), ch.avatar.clone()));
+                        }
                     }
                 }
-            }
-            if live.is_some() {
-                let c = av.right_bottom() - vec2(4.0, 4.0);
-                ui.painter().circle_filled(c, 6.0, PANEL);
-                ui.painter().circle_filled(c, 4.0, paint.line);
-            }
-            let hovered = ui.rect_contains_pointer(rect);
-            let x = av.right() + 10.0;
-            let mut right = rect.right() - 10.0;
-            let removable = !self.followed.contains(slug);
-            if hovered && removable {
-                let b = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
-                let rb = ui.interact(b, ui.scope_id().with(("x", slug)), Sense::click());
-                let c = if rb.hovered() { TEXT } else { DIM };
-                ui.painter().text(b.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(13.0), c);
-                if rb.on_hover_text("Tirar da lista").clicked() {
-                    remove = Some(slug.clone());
+                if live.is_some() {
+                    let c = av.right_bottom() - vec2(4.0, 4.0);
+                    ui.painter().circle_filled(c, 6.0, PANEL);
+                    ui.painter().circle_filled(c, 4.0, paint.line);
                 }
-                right = b.left() - 4.0;
-            } else if let Some(l) = live {
-                let g = ui.painter().text(
-                    pos2(right, rect.top() + 9.0), Align2::RIGHT_TOP, viewers(l.viewers),
-                    FontId::proportional(12.0), DIM,
-                );
-                right = g.left() - 6.0;
+                let hovered = ui.rect_contains_pointer(rect);
+                let x = av.right() + 10.0;
+                let mut right = rect.right() - 10.0;
+                let removable = !self.followed.contains(slug);
+                if hovered && removable {
+                    let b = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
+                    let rb = ui.interact(b, ui.scope_id().with(("x", slug)), Sense::click());
+                    let c = if rb.hovered() { TEXT } else { DIM };
+                    ui.painter().text(b.center(), Align2::CENTER_CENTER, "✕", FontId::proportional(13.0), c);
+                    if rb.on_hover_text("Tirar da lista").clicked() {
+                        remove = Some(slug.clone());
+                    }
+                    right = b.left() - 4.0;
+                } else if let Some(l) = live {
+                    let g = ui.painter().text(
+                        pos2(right, rect.top() + 9.0), Align2::RIGHT_TOP, viewers(l.viewers),
+                        FontId::proportional(12.0), DIM,
+                    );
+                    right = g.left() - 6.0;
+                }
+                let sub = match (live, &ch.error) {
+                    (Some(l), _) => l.category.as_str(),
+                    (None, Some(e)) => e,
+                    (None, None) if !ch.checked => "…",
+                    _ => "offline",
+                };
+                clipped(ui, pos2(x, rect.top() + 7.0), &self.name(slug), 14.0, color, right - x);
+                let sub_w = if hovered && removable { right } else { rect.right() - 10.0 } - x;
+                clipped(ui, pos2(x, rect.top() + 26.0), sub, 12.0, DIM, sub_w);
+                if new_tab(ui, &r) {
+                    tab = Some(slug.clone());
+                } else if r.clicked() && remove.is_none() {
+                    open = Some((slug.clone(), Rect::from_center_size(av.center(), vec2(48.0, 27.0))));
+                }
             }
-            let sub = match (live, &ch.error) {
-                (Some(l), _) => l.category.as_str(),
-                (None, Some(e)) => e,
-                (None, None) if !ch.checked => "…",
-                _ => "offline",
-            };
-            clipped(ui, pos2(x, rect.top() + 7.0), &self.name(slug), 14.0, color, right - x);
-            let sub_w = if hovered && removable { right } else { rect.right() - 10.0 } - x;
-            clipped(ui, pos2(x, rect.top() + 26.0), sub, 12.0, DIM, sub_w);
-            if new_tab(ui, &r) {
-                tab = Some(slug.clone());
-            } else if r.clicked() && remove.is_none() {
-                open = Some((slug.clone(), Rect::from_center_size(av.center(), vec2(48.0, 27.0))));
-            }
+            ui.add_space(10.0);
+        }
+        if let Some(i) = fold {
+            self.cfg.folded[i] = !self.cfg.folded[i];
+            self.cfg.save();
         }
         for (key, url) in photos {
             if self.due(key.clone()) {
@@ -962,50 +986,57 @@ impl App {
             let w = ((width - gap * (cols - 1.0)) / cols).min(460.0);
             let size = vec2(w, w * 9.0 / 16.0 + 58.0);
             ui.spacing_mut().item_spacing = Vec2::splat(gap);
-            ui.horizontal_wrapped(|ui| {
-                for (slug, l) in &live {
-                    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-                    if !ui.is_rect_visible(rect) {
-                        continue;
-                    }
-                    seen.push(slug.clone());
-                    let paint = Paint::of(slug);
-                    let thumb = Rect::from_min_size(rect.min, vec2(w, w * 9.0 / 16.0));
-                    ui.painter().rect_filled(thumb, 10.0, HOVER);
-                    if let Some(t) = self.images.get(&format!("t:{slug}")) {
-                        egui::Image::from_texture(t).corner_radius(10).paint_at(ui, thumb);
-                    } else if let Some(t) = self.images.get(&format!("a:{slug}")) {
-                        // A foto do canal segura o lugar enquanto a prévia não chega.
-                        let r = Rect::from_center_size(thumb.center(), Vec2::splat(64.0));
-                        egui::Image::from_texture(t).corner_radius(32).paint_at(ui, r);
-                    }
-                    if r.hovered() {
-                        ui.painter().rect_stroke(
-                            thumb, 10.0, egui::Stroke::new(2.0, paint.line), egui::StrokeKind::Inside,
-                        );
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    let badge = ui.painter().layout_no_wrap(
-                        viewers(l.viewers), FontId::proportional(12.0), Color32::WHITE,
-                    );
-                    let b = Rect::from_min_size(
-                        thumb.left_bottom() + vec2(8.0, -28.0), badge.size() + vec2(22.0, 6.0),
-                    );
-                    ui.painter().rect_filled(b, 5.0, Color32::from_black_alpha(190));
-                    ui.painter().circle_filled(b.left_center() + vec2(9.0, 0.0), 3.0, paint.line);
-                    ui.painter().galley(b.min + vec2(16.0, 3.0), badge, Color32::WHITE);
-                    let y = thumb.bottom() + 8.0;
-                    clipped(ui, pos2(rect.left(), y), &l.title, 15.0, TEXT, w);
-                    let used = clipped(ui, pos2(rect.left(), y + 21.0), &self.name(slug), 13.0, paint.name, w);
-                    let sub = format!("  ·  {}", l.category);
-                    clipped(ui, pos2(rect.left() + used, y + 21.0), &sub, 13.0, DIM, w - used);
-                    if new_tab(ui, &r) {
-                        tab = Some(slug.clone());
-                    } else if r.clicked() {
-                        open = Some((slug.clone(), thumb));
-                    }
+            for (i, (site, color)) in SITES.into_iter().enumerate() {
+                let mine: Vec<_> = live.iter().filter(|(s, _)| twitch::login(s).is_some() == (i == 1)).collect();
+                if mine.is_empty() {
+                    continue;
                 }
-            });
+                ui.label(RichText::new(site).size(18.0).strong().color(color));
+                ui.horizontal_wrapped(|ui| {
+                    for (slug, l) in mine {
+                        let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        seen.push(slug.clone());
+                        let paint = Paint::of(slug);
+                        let thumb = Rect::from_min_size(rect.min, vec2(w, w * 9.0 / 16.0));
+                        ui.painter().rect_filled(thumb, 10.0, HOVER);
+                        if let Some(t) = self.images.get(&format!("t:{slug}")) {
+                            egui::Image::from_texture(t).corner_radius(10).paint_at(ui, thumb);
+                        } else if let Some(t) = self.images.get(&format!("a:{slug}")) {
+                            // A foto do canal segura o lugar enquanto a prévia não chega.
+                            let r = Rect::from_center_size(thumb.center(), Vec2::splat(64.0));
+                            egui::Image::from_texture(t).corner_radius(32).paint_at(ui, r);
+                        }
+                        if r.hovered() {
+                            ui.painter().rect_stroke(
+                                thumb, 10.0, egui::Stroke::new(2.0, paint.line), egui::StrokeKind::Inside,
+                            );
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        let badge = ui.painter().layout_no_wrap(
+                            viewers(l.viewers), FontId::proportional(12.0), Color32::WHITE,
+                        );
+                        let b = Rect::from_min_size(
+                            thumb.left_bottom() + vec2(8.0, -28.0), badge.size() + vec2(22.0, 6.0),
+                        );
+                        ui.painter().rect_filled(b, 5.0, Color32::from_black_alpha(190));
+                        ui.painter().circle_filled(b.left_center() + vec2(9.0, 0.0), 3.0, paint.line);
+                        ui.painter().galley(b.min + vec2(16.0, 3.0), badge, Color32::WHITE);
+                        let y = thumb.bottom() + 8.0;
+                        clipped(ui, pos2(rect.left(), y), &l.title, 15.0, TEXT, w);
+                        let used = clipped(ui, pos2(rect.left(), y + 21.0), &self.name(slug), 13.0, paint.name, w);
+                        let sub = format!("  ·  {}", l.category);
+                        clipped(ui, pos2(rect.left() + used, y + 21.0), &sub, 13.0, DIM, w - used);
+                        if new_tab(ui, &r) {
+                            tab = Some(slug.clone());
+                        } else if r.clicked() {
+                            open = Some((slug.clone(), thumb));
+                        }
+                    }
+                });
+            }
         });
         // Só o que está na tela é baixado, e renovado a cada minuto.
         for slug in seen {
@@ -1376,6 +1407,20 @@ fn is_fullscreen(ctx: &egui::Context) -> bool {
 /// Botão do meio ou Ctrl + clique, como no navegador.
 fn new_tab(ui: &Ui, r: &egui::Response) -> bool {
     r.middle_clicked() || (r.clicked() && ui.input(|i| i.modifiers.command))
+}
+
+/// Os sites, na ordem em que aparecem nas listas.
+const SITES: [(&str, Color32); 2] = [("Kick", GREEN), ("Twitch", LILAC)];
+
+/// Título de um grupo na lateral; o clique recolhe ou abre os canais dele.
+fn site_header(ui: &mut Ui, site: &str, color: Color32, folded: bool) -> bool {
+    let (rect, r) = ui.push_id(site, |ui| row(ui, 26.0, false)).inner;
+    clipped(ui, rect.left_top() + vec2(9.0, 5.0), site, 13.0, color, rect.width());
+    let c = rect.right_center() - vec2(16.0, 0.0);
+    let tip = if folded { vec2(3.0, 0.0) } else { vec2(0.0, 3.0) };
+    let side = vec2(tip.y, tip.x) * 1.4;
+    ui.painter().line(vec![c - side - tip * 0.5, c + tip, c + side - tip * 0.5], egui::Stroke::new(1.5, DIM));
+    r.on_hover_text(if folded { "Mostrar" } else { "Recolher" }).clicked()
 }
 
 fn row(ui: &mut Ui, height: f32, selected: bool) -> (Rect, egui::Response) {
